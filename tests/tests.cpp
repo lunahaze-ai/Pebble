@@ -1,4 +1,5 @@
 // Unit tests for model, layout and the edit buffer. Run: build\pebble_tests.exe
+#include <algorithm>
 #include <shlobj.h>
 #include <cmath>
 #include <cstdio>
@@ -1070,7 +1071,7 @@ void TestSongs() {
   std::vector<SongQuery> q;
   CHECK(plan(L"{\"searches\":[{\"words\":\"rain  piano\\n\",\"genre\":\"classical\",\"mood\":\"Nope\"},"
              L"{\"words\":\"\",\"genre\":\"Jazz\",\"mood\":\"\"},{\"words\":\"\",\"genre\":\"http://x\",\"mood\":\"\"},7]}", q));
-  CHECK(q.size() == 2 && q[0] == (SongQuery{L"rain piano", L"Classical", L""}) && q[1] == (SongQuery{L"Jazz", L"Jazz", L""}));
+  CHECK(q.size() == 2 && q[0] == (SongQuery{L"rain piano", L"Classical", L""}) && q[1] == (SongQuery{L"", L"Jazz", L""}));
   CHECK(!plan(L"{\"searches\":[]}", q) && !plan(L"{\"songs\":[\"x\"]}", q) && !plan(L"[]", q));
   CHECK(plan(L"{\"searches\":[{\"words\":\"a\"},{\"words\":\"b\"},{\"words\":\"c\"},{\"words\":\"d\"},{\"words\":\"e\"},{\"words\":\"a\"}]}", q) &&
         q.size() == kMaxSongQueries);
@@ -1079,10 +1080,48 @@ void TestSongs() {
 
   // Without AI: the words that matter, and the genre they name.
   q = PlanFromWords(L"Play me some calm jazz while I'm working, please");
-  CHECK(q.size() == 2 && q[0].genre == L"Jazz");
+  CHECK(q.size() == 3 && q[0].genre == L"Jazz" && q[2] == (SongQuery{L"vocal", L"Jazz", L""}));
   CHECK(q[0].words == L"calm jazz" && q[1] == (SongQuery{L"calm jazz", L"", L""}));
   CHECK(PlanFromWords(L"play some music") == SongPresets()[0].queries);
   CHECK(PlanFromWords(L"rainy night")[0] == (SongQuery{L"rainy night", L"", L""}));
+
+  // Someone sings, unless the wish says otherwise.
+  CHECK(WantsSinging(L"sad love songs") && WantsSinging(L"calm jazz") && WantsSinging(L"piano ballad with a singer") && WantsSinging(L""));
+  CHECK(!WantsSinging(L"Lo-Fi to study") && !WantsSinging(L"pop with no vocals") && !WantsSinging(L"rock without any singing") &&
+        !WantsSinging(L"soft piano") && !WantsSinging(L"instrumental jazz"));
+  bool sung = false;
+  Json voiced;
+  CHECK(ParseJson(L"{\"voice\":\"instrumental\",\"searches\":[{\"words\":\"x\"}]}", voiced) && ReadSongPlan(voiced, q, &sung) && !sung);
+  CHECK(ParseJson(L"{\"voice\":\"sung\",\"searches\":[{\"words\":\"x\"}]}", voiced) && ReadSongPlan(voiced, q, &sung) && sung);
+  CHECK(PlanFromWords(L"rainy night").size() == 3 && PlanFromWords(L"rainy piano").size() == 1);
+  CHECK(VoiceScore(L"Brooklyn Love", L"rnb,dreampop", L"Lolo", L"Pop", 200) >= kSung);
+  CHECK(VoiceScore(L"Run ft. Bella", L"vocals", L"Kap", L"Electronic", 200) >= kSung);
+  CHECK(VoiceScore(L"Your Love", L"lofi,lofibeats", L"X", L"Pop", 135) < 0 && VoiceScore(L"Sad Type Beat", L"", L"X", L"Pop", 200) < 0);
+  CHECK(VoiceScore(L"MIDDLE FINGER TYPE BEAT", L"rap,acapella", L"X", L"Hip-Hop/Rap", 113) < 0);
+  CHECK(VoiceScore(L"gucci flip", L"", L"X", L"Hip-Hop/Rap", 200) < 0 && VoiceScore(L"Rap contest", L"", L"X", L"Hip-Hop/Rap", 200) < 0);
+  CHECK(VoiceScore(L"Night", L"", L"X", L"Ambient", 200) < 0 && VoiceScore(L"Radio Session", L"rnb", L"X", L"R&B/Soul", 7839) < 0);
+  {
+    auto v = [](const wchar_t* id, int voice) { return Song{id, id, id, 100, voice}; };
+    const std::vector<std::vector<Song>> found = {{v(L"beat", -4), v(L"maybe", 0), v(L"sung", 3)}};
+    const auto a = PickSongs(found, true), b = PickSongs(found, false);
+    CHECK(a.size() == 2 && a[0].id == L"sung" && a[1].id == L"maybe");
+    CHECK(b.size() == 2 && b[0].id == L"beat" && b[1].id == L"maybe");
+  }
+
+  // What is popular: charts, well-liked songs first, a new order each time, nothing sleepy.
+  CHECK(SongSearchUrl({L"", L"Hip-Hop/Rap", L""}).find(L"trending?time=allTime&limit=100&genre=Hip-Hop%2FRap") != std::wstring::npos);
+  CHECK(PlanFromWords(L"popular songs for young guys") == SongPresets()[0].queries);
+  CHECK(PlanFromWords(L"best hip hop")[0] == (SongQuery{L"", L"Hip-Hop/Rap", L""}));
+  for (const SongQuery& c : SongPresets()[0].queries) CHECK(c.words.empty() && !c.genre.empty());
+  {
+    std::vector<Song> chart;
+    for (int i = 0; i < 60; ++i) chart.push_back({std::to_wstring(i), std::to_wstring(i), std::to_wstring(i), 200, i == 1 ? 0 : 2, 100, i == 2});
+    const auto a = FromChart(chart, true, 1), b = FromChart(chart, true, 2);
+    CHECK(a.size() == 30 && b.size() == 30 && a[0].id + a[1].id + a[2].id != b[0].id + b[1].id + b[2].id);
+    CHECK(std::none_of(a.begin(), a.end(), [](const Song& s) { return s.id == L"1" || s.id == L"2" || std::stoi(s.id) > 31; }));
+    const auto top = PickSongs({{Song{L"few", L"few", L"a", 200, 5, 3}, Song{L"many", L"many", L"b", 200, 2, 900}}}, true);
+    CHECK(top.size() == 2 && top[0].id == L"many");
+  }
 
   // Too few songs: looser searches, never the same one again.
   q = Widen({{L"calm piano writing", L"", L""}});
@@ -1094,7 +1133,7 @@ void TestSongs() {
 
   // Addresses: everything typed is encoded, so it can't become another parameter or another host.
   CHECK(SongSearchUrl({L"r&b?limit=9 \u96E8", L"R&B/Soul", L""}) ==
-        L"https://api.audius.co/v1/tracks/search?limit=20&sort_method=popular&query=r%26b%3Flimit%3D9%20%E9%9B%A8&genre=R%26B%2FSoul");
+        L"https://api.audius.co/v1/tracks/search?limit=50&sort_method=popular&query=r%26b%3Flimit%3D9%20%E9%9B%A8&genre=R%26B%2FSoul");
   CHECK(SongStreamUrl(L"0My1m") == L"https://api.audius.co/v1/tracks/0My1m/stream");
 
   // The catalogue's answer.
@@ -1107,6 +1146,14 @@ void TestSongs() {
                                t("a4", "Talk", "Ann", 200, ",\"genre\":\"Podcasts\"") + "," +
                                t("a5", "Gone", "Ann", 200, ",\"is_available\":false") + ",5," + t("a6", "Fine", "Bo", 3725) + "]}");
   CHECK(songs.size() == 2 && songs[0].title == L"One two" && songs[0].artist == L"Ann" && songs[1].id == L"a6");
+  // Real people: nothing made by AI, and no filler from accounts nobody follows.
+  auto by = [](const char* id, const char* more, const char* user) {
+    return std::string("{\"id\":\"") + id + "\",\"title\":\"Love\",\"genre\":\"Pop\",\"duration\":200" + more + ",\"user\":{\"name\":\"" + id + "\"" + user + "}}";
+  };
+  const auto real = ReadSongs("{\"data\":[" + by("b1", ",\"is_ai_generated\":true", "") + "," + by("b2", ",\"tags\":\"pop,suno\"", "") + "," + by("b5", ",\"tags\":\"Hatsune Miku\"", "") + "," +
+                              by("b3", ",\"play_count\":10410,\"favorite_count\":13", ",\"follower_count\":15") + "," +
+                              by("b4", ",\"play_count\":130629,\"favorite_count\":1157", ",\"follower_count\":46241,\"is_verified\":true") + "]}");
+  CHECK(real.size() == 1 && real[0].id == L"b4" && real[0].voice > kSung);
   CHECK(ReadSongs("not json").empty() && ReadSongs("{\"data\":null}").empty());
   CHECK(SongLength(185) == L"3:05" && SongLength(3725) == L"1:02:05");
 

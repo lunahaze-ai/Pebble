@@ -176,6 +176,7 @@ void MusicWindow::Show(HWND owner, POINT corner, bool dockedRight, bool up) {
     SetForegroundWindow(hwnd_);
     SetFocus(edit_);
     SendMessageW(edit_, EM_SETSEL, 0, -1);
+    if (songs_.empty() && !searching_) Search(SongPresets()[0].name);  // something popular to start from
   }
   Changed();
 }
@@ -269,7 +270,11 @@ void MusicWindow::Create(HWND owner) {
   SendMessageW(edit_, EM_LIMITTEXT, kMaxSongPrompt, 0);
   SetWindowTheme(edit_, L"DarkMode_CFD", nullptr);
   go_ = make(L"BUTTON", L"Find songs", WS_TABSTOP | BS_OWNERDRAW, kIdGo);
-  for (int i = 0; i < 4; ++i) moods_[i] = make(L"BUTTON", SongPresets()[i].name, WS_TABSTOP | BS_OWNERDRAW, kIdMood + i);
+  for (int i = 0; i < 4; ++i) {
+    std::wstring name = SongPresets()[i].name;
+    if (const size_t amp = name.find(L'&'); amp != std::wstring::npos) name.insert(amp, 1, L'&');  // else "R&B" makes B a shortcut
+    moods_[i] = make(L"BUTTON", name.c_str(), WS_TABSTOP | BS_OWNERDRAW, kIdMood + i);
+  }
   statusLabel_ = make(L"STATIC", L"", SS_OWNERDRAW, 0);
   list_ = make(L"LISTBOX", L"Songs", WS_TABSTOP | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, kIdList);
   play_ = make(L"BUTTON", L"Play", WS_TABSTOP | BS_OWNERDRAW, kIdPlay);
@@ -596,8 +601,7 @@ void MusicWindow::DrawControl(const DRAWITEMSTRUCT* d) {
     p.rt->DrawLine({cx + 0.8f * f, cy - 3.3f * f}, {cx + 4.2f * f, cy}, p.b.Get(), 1.4f * f);
     p.rt->DrawLine({cx + 0.8f * f, cy + 3.3f * f}, {cx + 4.2f * f, cy}, p.b.Get(), 1.4f * f);
   } else {  // a mood: just the word, bright when it's the one on
-    wchar_t t[64] = L"";
-    GetWindowTextW(h, t, 64);
+    const wchar_t* t = SongPresets()[std::clamp(GetDlgCtrlID(h) - kIdMood, 0, 3)].name;
     p.Text(t, kText * f, asked_ == t ? theme::Cyan : ink, kInset * f, p.w);
   }
 }
