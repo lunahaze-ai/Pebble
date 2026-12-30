@@ -263,7 +263,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
   }
   if (!opt.selfTest) {
-    single = CreateMutexW(nullptr, TRUE, L"Local\\Pebble.Prototype");
+    // A preview keeps nothing and never touches your tasks, so it may run beside your own Pebble.
+    single = CreateMutexW(nullptr, TRUE, opt.preview ? L"Local\\Pebble.Preview" : L"Local\\Pebble.Prototype");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
       // Already running: ask that Pebble to show itself instead of starting quietly doing nothing.
       if (HWND existing = FindWindowW(L"PebbleSurface", nullptr))

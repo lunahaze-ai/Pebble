@@ -18,7 +18,8 @@ Visuals approved 2026-12-19 (self-test 54/54, captures in `selftest/`). Integrat
 - The text field is a small custom editor (caret, selection, clipboard, IME via the
   system composition window). The caret does not blink, so idle CPU stays at zero.
 - `build.ps1` calls `cl` directly; no `.vcxproj` is needed for a tree this small.
-- No hotkeys or shortcut keys (removed in 0.4.1 at the user's request). Tab, arrows, Enter, Space and Esc still
+- No hotkeys or shortcut keys (removed in 0.4.1 at the user's request), except one for music, asked for on
+  2026-12-30: Ctrl+Alt+S pauses and resumes (Ctrl+Alt+M if another app has it), held only while a song is loaded. Tab, arrows, Enter, Space and Esc still
   work in the list, and normal editing keys in text fields.
 - Another always-on-top tool on this machine (Eureka) covers the top-right corner with an
   invisible window that still catches clicks. Pebble re-raises itself within the topmost band
@@ -89,10 +90,11 @@ Visuals approved 2026-12-19 (self-test 54/54, captures in `selftest/`). Integrat
 
 ## Music while you work (2026-12-30)
 
-- A small note in the list's header (and "Music…" in the menu) opens a miniature beside the list, narrower and quieter than the list: a prompt line, four moods as plain words, one-line songs, and a strip whose divider doubles as the progress line. Song lengths and the volume knob appear only when pointed at. It closes when you click elsewhere; the music carries on through up to 20 songs. No shortcut keys.
+- The music button sits next to the voice button. By request it doesn't look like music: a plain text icon, the same whether or not a song is playing. While a song is loaded a thin ring around the button shows how far along it is. Pointing at the button lays a strip over the toolbar's words, with bars, the title, a progress line, next and pause; it also shows for a moment after the popover closes or the pause key is pressed. Nothing reaches past the toolbar's outline and its size never changes. Pointing at pause shows the pause key. Both are their own windows because Windows can only leave whole windows out of captures; where it can't (before Windows 10 2004) they aren't shown. In captures the button's place is plain toolbar.
+- Clicking the button or the title (the menu has "Music…" only where the button can't be shown) opens a miniature under the toolbar (beside the list when that is open), narrower and quieter than the list: a prompt line, four moods as plain words, one-line songs, and a strip whose divider doubles as the progress line. Song lengths and the volume knob appear only when pointed at. It closes when you click elsewhere; the music carries on through up to 20 songs.
 - Claude Code turns the wish into up to four searches (words, genre, mood from fixed lists). It gets no tools and never supplies songs or links. Pebble runs the searches on Audius, a free catalogue of full songs by mostly independent artists; no account or key. Without Claude the wish's own words are searched. The four starters never use the AI.
 - Playback is Media Foundation's media engine inside Pebble, loaded on the first song: no browser, no WebView.
-- Private: the miniature is left out of screenshots, recordings and shared screens (Windows display affinity), and the header note and the menu never show whether music is playing. A photo of the screen still shows it. Pebble doesn't register with Windows' media controls, the popover has no taskbar or Alt+Tab entry, its title is only "Pebble", and neither wishes nor songs are saved. Not hidden, and not meant to be: the volume mixer lists Pebble while it has sound, and the network sees traffic to Audius.
+- Private: the mini player and the miniature are left out of screenshots, recordings and shared screens (Windows display affinity), and the toolbar as captured and the menu never show whether music is playing. A photo of the screen still shows it. Pebble doesn't register with Windows' media controls, the popover has no taskbar or Alt+Tab entry, its title is only "Pebble", and neither wishes nor songs are saved. Not hidden, and not meant to be: the volume mixer lists Pebble while it has sound, and the network sees traffic to Audius.
 - The music pauses while the microphone is recording, and an update never restarts Pebble mid-song.
 - `--music=<words> --out=<dir>` shows what a search finds and plays the first song silently (add `--claude=<exe>` to ask Claude).
 

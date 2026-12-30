@@ -54,9 +54,12 @@ constexpr float StripH = 72;       // the capsule strip: the ring's diameter
 constexpr float RingR = 36;
 constexpr float PillH = 58;        // the capsule body behind the ring
 constexpr float CapsuleH = StripH;
-constexpr float CapsuleMinW = 300;
-constexpr float CapsuleMaxW = 400;
-constexpr float CaptureW = 390;
+constexpr float CapsuleMinW = 340;
+constexpr float CapsuleMaxW = 440;
+constexpr float CaptureW = 430;
+// The toolbar's buttons, measured in from the docked edge. The music button's place is left empty here:
+// it is drawn by a window of its own (app/MiniPlayer.h), so captures can leave it out.
+constexpr float MusicIn = 30, MicIn = 70, PlusIn = 110;
 constexpr float OrbW = 66;
 constexpr float PanelW = 404;      // surface width while the list is open
 constexpr float PanelInset = 46;   // the list card starts this far in from the free end

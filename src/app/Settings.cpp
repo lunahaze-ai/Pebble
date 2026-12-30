@@ -22,8 +22,6 @@
 
 namespace pebble {
 
-using Microsoft::WRL::ComPtr;
-
 namespace {
 
 constexpr UINT WM_APP_CHECKED = WM_APP + 1;
@@ -32,8 +30,8 @@ constexpr UINT WM_APP_SIGNED_IN = WM_APP + 3; // the sign-in window closed
 constexpr int kIdRemove = 101, kIdLink = 102, kIdSlider = 103, kIdSwitch = 104, kIdStartupLabel = 105, kIdAmbSwitch = 106,
               kIdAmbLabel = 107, kIdUpdSwitch = 108, kIdUpdLabel = 109, kIdTab = 110 /*110..112*/, kIdAiCheck = 120, kIdAiSignIn = 121, kIdAiLink = 122, kIdUpdButton = 123;
 constexpr int kNotChecked = 99;
-constexpr float kW = 460, kH = 572, kPad = 24;
-constexpr float kTop = 66;  // pages start below the tabs
+constexpr float kW = 384, kPad = 16;  // as tall as the page needs
+constexpr float kHeader = 40, kTop = 84;  // pages start below the tabs
 constexpr wchar_t kClass[] = L"PebbleSettings";
 constexpr wchar_t kConsoleUrl[] = L"https://console.deepgram.com/";
 constexpr wchar_t kClaudeSetupUrl[] = L"https://code.claude.com/docs/en/setup";
@@ -46,11 +44,11 @@ COLORREF Rgb(uint32_t c) { return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xF
 SettingsWindow::~SettingsWindow() {
   Close();
   if (body_) DeleteObject(body_);
-  if (bold_) DeleteObject(bold_);
   if (small_) DeleteObject(small_);
   if (strong_) DeleteObject(strong_);
   if (bg_) DeleteObject(bg_);
   if (field_) DeleteObject(field_);
+  if (group_) DeleteObject(group_);
 }
 
 int SettingsWindow::Px(float dip) const { return static_cast<int>(std::lround(dip * dpi_ / 96.f)); }
@@ -72,8 +70,10 @@ void SettingsWindow::ShowPage(int page) {
   for (int i = 0; i < 3; ++i)
     for (HWND h : pages_[i]) ShowWindow(h, i == page_ ? SW_SHOWNA : SW_HIDE);
   for (HWND t : tabs_) InvalidateRect(t, nullptr, TRUE);
-  ShowAi();  // the AI page's optional controls follow the page
+  if (page_ != kAi) ShowAi();  // hides the AI page's optional controls
+  Refresh();
   if (!checking_) SetResult(L"", Rgb(theme::TextSecondary));  // a message belongs to the page it came from
+  page_ == kAi ? ShowAi() : Layout();
   InvalidateRect(hwnd_, nullptr, TRUE);
   if (page_ == kAi && !aiChecked_ && !aiChecking_) CheckAi();
 }
@@ -95,6 +95,15 @@ std::wstring SettingsWindow::AiText() const {
   GetWindowTextW(aiStatus_, a, 256);
   GetWindowTextW(aiDetail_, b, 256);
   return std::wstring(a) + L" | " + b;
+}
+
+void SettingsWindow::Pretend(const EngineStatus& claude) {
+  ++aiGen_;
+  claude_ = claude;
+  aiChecked_ = true;
+  aiChecking_ = false;
+  ShowAi();
+  InvalidateRect(hwnd_, nullptr, TRUE);
 }
 
 void SettingsWindow::ShowAi() {
@@ -137,8 +146,7 @@ void SettingsWindow::ShowAi() {
   EnableWindow(aiSignIn_, canSignIn && !signingIn_);
   ShowWindow(aiSignIn_, page_ == kAi && (canSignIn || signingIn_) ? SW_SHOWNA : SW_HIDE);
   ShowWindow(aiLink_, page_ == kAi && aiChecked_ && !claude_.installed ? SW_SHOWNA : SW_HIDE);
-  RECT dot{Px(kPad), Px(kTop + 92), Px(kPad + 14), Px(kTop + 120)};
-  InvalidateRect(hwnd_, &dot, TRUE);
+  if (page_ == kAi) Layout();  // the words decide the height
 }
 
 void SettingsWindow::SignIn() {
@@ -155,41 +163,6 @@ void SettingsWindow::SignIn() {
     CloseHandle(proc);
     PostMessageW(target, WM_APP_SIGNED_IN, 0, 0);
   }).detach();
-}
-
-// The page tabs: the chosen one sits on a raised pill.
-void SettingsWindow::DrawTab(const DRAWITEMSTRUCT* d, int index) {
-  const bool on = index == page_;
-  ID2D1DCRenderTarget* rt = BeginD2D(d->hDC, d->rcItem);
-  if (rt) {
-    ComPtr<ID2D1SolidColorBrush> b;
-    const float w = static_cast<float>(d->rcItem.right - d->rcItem.left), h = static_cast<float>(d->rcItem.bottom - d->rcItem.top);
-    auto col = [](uint32_t c, float a = 1.f) {
-      return D2D1::ColorF(((c >> 16) & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f, (c & 0xFF) / 255.f, a);
-    };
-    rt->CreateSolidColorBrush(col(theme::base::Surface), &b);
-    rt->Clear(col(theme::base::Surface));
-    const float r = h / 2 - 1;
-    const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(D2D1::RectF(1, 1, w - 1, h - 1), r, r);
-    if (on) {
-      b->SetColor(col(theme::base::Card));
-      rt->FillRoundedRectangle(pill, b.Get());
-      b->SetColor(col(theme::base::CardEdge));
-      rt->DrawRoundedRectangle(pill, b.Get(), 1.f);
-    }
-    if ((d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT)) {  // keyboard focus only
-      b->SetColor(col(theme::Accent, 0.9f));
-      rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.75f, 0.75f, w - 0.75f, h - 0.75f), r + 0.5f, r + 0.5f),
-                               b.Get(), 1.5f);
-    }
-    rt->EndDraw();
-  }
-  SetBkMode(d->hDC, TRANSPARENT);
-  SetTextColor(d->hDC, Rgb(on ? theme::TextPrimary : theme::TextSecondary));
-  HGDIOBJ of = SelectObject(d->hDC, on ? strong_ : body_);
-  RECT tr = d->rcItem;
-  DrawTextW(d->hDC, kTabNames[index], -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-  SelectObject(d->hDC, of);
 }
 
 void SettingsWindow::Close() {
@@ -215,6 +188,7 @@ void SettingsWindow::Create(HWND owner) {
   INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES};
   InitCommonControlsEx(&icc);
   if (!bg_) bg_ = CreateSolidBrush(Rgb(theme::base::Surface));
+  if (!group_) group_ = CreateSolidBrush(Rgb(darkui::GroupFill));
   if (!field_) field_ = CreateSolidBrush(Rgb(theme::base::Field));
 
   HMONITOR mon = MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY);
@@ -223,18 +197,13 @@ void SettingsWindow::Create(HWND owner) {
   dpi_ = owner ? GetDpiForWindow(owner) : 96;
   const DWORD style = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
   const DWORD ex = WS_EX_APPWINDOW | WS_EX_CONTROLPARENT;
-  RECT r{0, 0, Px(kW), Px(kH)};
-  AdjustWindowRectExForDpi(&r, style, FALSE, ex, dpi_);
-  const int w = r.right - r.left, h = r.bottom - r.top;
+  const int w = Px(kW), h = Px(360);  // about the tallest page; Layout fits each one, the top stays put
   const RECT& wa = mi.rcWork;
   const int x = wa.left + (wa.right - wa.left - w) / 2, y = wa.top + (wa.bottom - wa.top - h) / 2;
   hwnd_ = CreateWindowExW(ex, kClass, L"Pebble settings", style, x, y, w, h, owner, nullptr, inst, this);
   if (!hwnd_) return;
 
-  BOOL dark = TRUE;
-  DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
-  COLORREF caption = Rgb(theme::base::Surface);
-  DwmSetWindowAttribute(hwnd_, 35 /*DWMWA_CAPTION_COLOR*/, &caption, sizeof(caption));
+  darkui::StyleFrame(hwnd_);
   if (HICON icon = icon_) {
     SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
@@ -244,7 +213,7 @@ void SettingsWindow::Create(HWND owner) {
     return CreateWindowExW(exStyle, cls, text, WS_CHILD | WS_VISIBLE | st, 0, 0, 10, 10, hwnd_,
                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
   };
-  appearance_ = make(L"STATIC", L"Appearance", SS_LEFT, 0);
+  heading_ = make(L"STATIC", L"Settings", SS_LEFT, 0);
   opacityLabel_ = make(L"STATIC", L"Opacity when idle", SS_LEFT, 0);
   opacityValue_ = make(L"STATIC", L"", SS_RIGHT, 0);
   slider_ = make(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_HORZ | TBS_NOTICKS | TBS_BOTH, kIdSlider);
@@ -252,23 +221,20 @@ void SettingsWindow::Create(HWND owner) {
   SendMessageW(slider_, TBM_SETLINESIZE, 0, 5);
   SendMessageW(slider_, TBM_SETPAGESIZE, 0, 10);
   opacityNote_ = make(L"STATIC", L"", SS_LEFT, 0);
-  startupTitle_ = make(L"STATIC", L"Startup", SS_LEFT, 0);
-  startupLabel_ = make(L"STATIC", L"Start Pebble when I sign in to Windows", SS_LEFT | SS_NOTIFY, kIdStartupLabel);
+  startupLabel_ = make(L"STATIC", L"Start with Windows", SS_LEFT | SS_NOTIFY, kIdStartupLabel);
   ambLabel_ = make(L"STATIC", L"Match my background", SS_LEFT | SS_NOTIFY, kIdAmbLabel);
-  ambNote_ = make(L"STATIC", L"Pebble takes on the colours around it. Text stays readable.", SS_LEFT, 0);
+  ambNote_ = make(L"STATIC", L"Takes on the colours around it", SS_LEFT, 0);
   ambSwitch_ = make(L"BUTTON", L"Match my background", WS_TABSTOP | BS_OWNERDRAW, kIdAmbSwitch);
   switch_ = make(L"BUTTON", L"Start with Windows", WS_TABSTOP | BS_OWNERDRAW, kIdSwitch);
-  updTitle_ = make(L"STATIC", L"Updates", SS_LEFT, 0);
   updLabel_ = make(L"STATIC", L"Update automatically", SS_LEFT | SS_NOTIFY, kIdUpdLabel);
-  updNote_ = make(L"STATIC", L"New versions install while you\u2019re away from Pebble.", SS_LEFT, 0);
+  updNote_ = make(L"STATIC", L"Installs while you\u2019re away from Pebble", SS_LEFT, 0);
   updSwitch_ = make(L"BUTTON", L"Update automatically", WS_TABSTOP | BS_OWNERDRAW, kIdUpdSwitch);
   updStatus_ = make(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 0);
   updButton_ = make(L"BUTTON", L"Check for updates", WS_TABSTOP | BS_OWNERDRAW, kIdUpdButton);
   for (int i = 0; i < 3; ++i) tabs_[i] = make(L"BUTTON", kTabNames[i], WS_TABSTOP | BS_OWNERDRAW, kIdTab + i);
-  aiTitle_ = make(L"STATIC", L"Task sorting", SS_LEFT, 0);
   aiDesc_ = make(L"STATIC",
-                 L"When a note holds several tasks, Pebble asks your own Claude Code to split and file them. It "
-                 L"runs only when you add a note and uses your Claude sign-in; Pebble never sees it.",
+                 L"When a note holds several tasks, your own Claude Code splits and files them. It uses your "
+                 L"Claude sign-in, which Pebble never sees.",
                  SS_LEFT, 0);
   aiStatus_ = make(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 0);
   aiDetail_ = make(L"STATIC", L"", SS_LEFT, 0);
@@ -277,25 +243,28 @@ void SettingsWindow::Create(HWND owner) {
   aiLink_ = make(L"STATIC", L"Install Claude Code \u2197", SS_RIGHT | SS_NOTIFY, kIdAiLink);
   codexTitle_ = make(L"STATIC", L"Codex", SS_LEFT, 0);
   codexStatus_ = make(L"STATIC", L"", SS_LEFT, 0);
-  title_ = make(L"STATIC", L"Voice transcription", SS_LEFT, 0);
   desc_ = make(L"STATIC",
-               L"Pebble sends what you record to Deepgram to turn it into text. Your key is kept in Windows "
-               L"Credential Manager for your account only and is never shown again.",
+               L"Recordings go to Deepgram to become text. Your key stays in Windows Credential Manager and is never "
+               L"shown again.",
                SS_LEFT, 0);
   statusLabel_ = make(L"STATIC", L"", SS_LEFT, 0);
   link_ = make(L"STATIC", L"Get a key \u2197", SS_RIGHT | SS_NOTIFY, kIdLink);
   edit_ = make(L"EDIT", L"", WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 0);
-  resultLabel_ = make(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 0);
-  remove_ = make(L"BUTTON", L"Remove key", WS_TABSTOP | BS_OWNERDRAW, kIdRemove);
+  resultLabel_ = make(L"STATIC", L"", SS_LEFT, 0);
+  remove_ = make(L"BUTTON", L"Remove", WS_TABSTOP | BS_OWNERDRAW, kIdRemove);
   close_ = make(L"BUTTON", L"Close", WS_TABSTOP | BS_OWNERDRAW, IDCANCEL);
   save_ = make(L"BUTTON", L"Save", WS_TABSTOP | BS_OWNERDRAW, IDOK);  // drawn as the accent primary button
-  SendMessageW(edit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Paste your Deepgram API key"));
+  darkui::SetHint(edit_, L"Paste your Deepgram API key");
   SendMessageW(edit_, EM_LIMITTEXT, 200, 0);
   SetWindowTheme(edit_, L"DarkMode_CFD", nullptr);
-  pages_[kGeneral] = {appearance_, opacityLabel_, opacityValue_, slider_, opacityNote_, ambLabel_, ambSwitch_, ambNote_,
-                      startupTitle_, startupLabel_, switch_, updTitle_, updLabel_, updSwitch_, updNote_, updStatus_, updButton_};
-  pages_[kVoice] = {title_, desc_, statusLabel_, link_, edit_, remove_, save_};
-  pages_[kAi] = {aiTitle_, aiDesc_, aiStatus_, aiDetail_, aiCheck_, codexTitle_, codexStatus_};
+  // Refresh shows link_ or remove_ on the Voice page, ShowAi the sign-in button and link on the AI one.
+  pages_[kGeneral] = {opacityLabel_, opacityValue_, slider_, opacityNote_, ambLabel_, ambSwitch_, ambNote_,
+                      startupLabel_, switch_, updLabel_, updSwitch_, updNote_, updStatus_, updButton_};
+  pages_[kVoice] = {desc_, statusLabel_, edit_, save_};
+  pages_[kAi] = {aiDesc_, aiStatus_, aiDetail_, aiCheck_, codexTitle_, codexStatus_};
+  for (HWND b : {tabs_[0], tabs_[1], tabs_[2], ambSwitch_, switch_, updSwitch_, updButton_, aiCheck_, aiSignIn_, remove_,
+                 close_, save_})
+    darkui::TrackHover(b);
   ShowWindow(aiSignIn_, SW_HIDE);  // shown by ShowAi only when there is something to sign in to
   ShowWindow(aiLink_, SW_HIDE);
   MakeFonts();
@@ -303,105 +272,143 @@ void SettingsWindow::Create(HWND owner) {
 }
 
 void SettingsWindow::MakeFonts() {
-  for (HFONT* f : {&body_, &bold_, &small_})
+  for (HFONT* f : {&body_, &strong_, &small_})
     if (*f) DeleteObject(*f), *f = nullptr;
   auto font = [&](float px, int weight, const wchar_t* face) {
     return CreateFontW(-Px(px), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
   };
-  body_ = font(14.5f, FW_NORMAL, L"Segoe UI Variable Text");
-  if (strong_) DeleteObject(strong_);
-  strong_ = font(14.5f, FW_SEMIBOLD, L"Segoe UI Variable Text");
-  bold_ = font(18.f, FW_SEMIBOLD, L"Segoe UI Variable Display");
-  small_ = font(13.5f, FW_NORMAL, L"Segoe UI Variable Text");
+  body_ = font(12.5f, FW_NORMAL, L"Segoe UI Variable Text");
+  strong_ = font(12.5f, FW_SEMIBOLD, L"Segoe UI Variable Text");
+  small_ = font(11.5f, FW_NORMAL, L"Segoe UI Variable Text");
   auto set = [](HWND h, HFONT f) { SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE); };
-  set(title_, bold_);
-  set(aiTitle_, bold_);
-  set(aiDesc_, small_);
-  set(aiStatus_, strong_);
-  set(aiDetail_, small_);
-  set(aiLink_, body_);
-  set(codexTitle_, strong_);
-  set(codexStatus_, small_);
-  for (HWND b : {aiCheck_, aiSignIn_}) set(b, body_);
-  set(appearance_, bold_);
-  set(startupTitle_, bold_);
-  set(opacityLabel_, body_);
-  set(opacityValue_, strong_);
-  set(opacityNote_, small_);
-  set(startupLabel_, body_);
-  set(ambLabel_, body_);
-  set(ambNote_, small_);
-  set(updLabel_, body_);
-  set(updNote_, small_);
-  set(updTitle_, bold_);
-  set(updStatus_, body_);
-  set(updButton_, body_);
-  set(desc_, small_);
-  set(statusLabel_, body_);
-  set(link_, body_);
-  set(edit_, body_);
-  set(resultLabel_, small_);
-  for (HWND b : {remove_, close_, save_}) set(b, body_);
+  for (HWND h : {heading_, aiStatus_}) set(h, strong_);
+  for (HWND h : {opacityNote_, ambNote_, updNote_, updStatus_, desc_, resultLabel_, aiDesc_, aiDetail_, codexStatus_}) set(h, small_);
+  for (HWND h : {opacityLabel_, opacityValue_, startupLabel_, ambLabel_, updLabel_, statusLabel_, link_, edit_, aiLink_,
+                 codexTitle_, updButton_, aiCheck_, aiSignIn_, remove_, close_, save_})
+    set(h, body_);
 }
 
+// Groups of rows: what it is on the left, its control on the right. The window ends where the page does.
 void SettingsWindow::Layout() {
+  if (!hwnd_) return;
   auto place = [&](HWND h, float x, float y, float w, float hh) {
-    MoveWindow(h, Px(x), Px(y), Px(w), Px(hh), TRUE);
+    SetWindowPos(h, nullptr, Px(x), Px(y), Px(w), Px(hh), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
   };
-  const float inner = kW - 2 * kPad;
-  for (int i = 0; i < 3; ++i) place(tabs_[i], kPad - 4 + i * 112, 16, 106, 34);
-  // General
-  const float g = kTop;
-  place(appearance_, kPad, g, inner, 28);
-  place(opacityLabel_, kPad, g + 38, inner - 60, 22);
-  place(opacityValue_, kW - kPad - 60, g + 38, 60, 22);
-  place(slider_, kPad - 6, g + 64, inner + 12, 30);
-  place(opacityNote_, kPad, g + 98, inner, 20);
-  place(ambLabel_, kPad, g + 134, inner - 60, 22);
-  place(ambSwitch_, kW - kPad - 44, g + 133, 44, 24);
-  place(ambNote_, kPad, g + 160, inner - 50, 20);
-  place(startupTitle_, kPad, g + 204, inner, 28);
-  place(startupLabel_, kPad, g + 244, inner - 60, 22);
-  place(switch_, kW - kPad - 44, g + 243, 44, 24);
-  place(updTitle_, kPad, g + 298, inner, 28);
-  place(updLabel_, kPad, g + 338, inner - 60, 22);
-  place(updSwitch_, kW - kPad - 44, g + 337, 44, 24);
-  place(updNote_, kPad, g + 364, inner - 50, 20);
-  place(updStatus_, kPad, g + 402, inner - 166, 22);
-  place(updButton_, kW - kPad - 156, g + 396, 156, 32);
-  // Voice
-  place(title_, kPad, g, inner, 28);
-  place(desc_, kPad, g + 34, inner, 56);
-  place(statusLabel_, kPad, g + 98, inner - 110, 22);
-  place(link_, kW - kPad - 110, g + 98, 110, 22);
-  {
-    const RECT in = darkui::FieldInset(RECT{Px(kPad), Px(g + 126), Px(kPad + inner), Px(g + 162)}, dpi_);
-    MoveWindow(edit_, in.left, in.top, in.right - in.left, in.bottom - in.top, TRUE);
+  // How tall a text is when wrapped to a width, in DIPs.
+  auto tall = [&](HWND h, float w) {
+    wchar_t text[512] = L"";
+    GetWindowTextW(h, text, 512);
+    if (!text[0]) return 0.f;
+    HDC dc = GetDC(hwnd_);
+    HGDIOBJ of = SelectObject(dc, small_);
+    RECT r{0, 0, Px(w), 0};
+    DrawTextW(dc, text, -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, of);
+    ReleaseDC(hwnd_, dc);
+    return std::ceil(r.bottom * 96.f / dpi_) + 1;
+  };
+  groups_.clear();
+  lines_.clear();
+  dot_ = {};
+  const float inner = kW - 2 * kPad, l = kPad + 12, r = kW - kPad - 12, rowW = r - l;
+  auto group = [&](float top, float bottom) { groups_.push_back({Px(kPad), Px(top), Px(kW - kPad), Px(bottom)}); };
+  auto line = [&](float y) { lines_.push_back({Px(l), Px(y), Px(r), Px(y) + 1}); };
+
+  place(heading_, kPad, 13, 200, 18);
+  place(close_, kW - 8 - 26, 8, 26, 26);
+  track_ = {Px(kPad), Px(kHeader + 2), Px(kW - kPad), Px(kHeader + 32)};
+  const float tabW = (inner - 4) / 3;
+  for (int i = 0; i < 3; ++i) place(tabs_[i], kPad + 2 + i * tabW, kHeader + 4, tabW, 26);
+
+  float y = kTop;
+  if (page_ == kGeneral) {
+    constexpr float kRow = 48, kLow = 40, kSw = 36, kSwH = 20;
+    place(opacityLabel_, l, y + 7, 160, 18);
+    place(opacityNote_, l, y + 25, rowW - 148, 16);
+    place(slider_, r - 144, y + 13, 108, 22);
+    place(opacityValue_, r - 38, y + 15, 38, 18);
+    line(y + kRow);
+    place(ambLabel_, l, y + kRow + 7, rowW - 50, 18);
+    place(ambNote_, l, y + kRow + 25, rowW - 50, 16);
+    place(ambSwitch_, r - kSw, y + kRow + 14, kSw, kSwH);
+    group(y, y + 2 * kRow);
+    y += 2 * kRow + 10;
+    place(startupLabel_, l, y + 11, rowW - 50, 18);
+    place(switch_, r - kSw, y + 10, kSw, kSwH);
+    group(y, y + kLow);
+    y += kLow + 10;
+    place(updLabel_, l, y + 7, rowW - 50, 18);
+    place(updNote_, l, y + 25, rowW - 50, 16);
+    place(updSwitch_, r - kSw, y + 14, kSw, kSwH);
+    line(y + kRow);
+    place(updStatus_, l, y + kRow + 13, rowW - 134, 16);
+    place(updButton_, r - 126, y + kRow + 7, 126, 28);
+    group(y, y + kRow + 42);
+    y += kRow + 42;
+  } else if (page_ == kVoice) {
+    place(statusLabel_, l, y + 11, rowW - 90, 18);
+    place(link_, r - 90, y + 11, 90, 18);
+    place(remove_, r - 62, y + 6, 68, 28);  // its words, not its edge, line up with the rows
+    const RECT in = darkui::FieldInset(RECT{Px(l), Px(y + 40), Px(r - 80), Px(y + 70)}, dpi_);
+    SetWindowPos(edit_, nullptr, in.left, in.top, in.right - in.left, in.bottom - in.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    place(save_, r - 72, y + 40, 72, 30);
+    group(y, y + 82);
+    y += 92;
+    const float h = tall(desc_, inner - 4);
+    place(desc_, kPad + 2, y, inner - 4, h);
+    y += h;
+  } else {
+    const bool sign = IsWindowVisible(aiSignIn_), get = IsWindowVisible(aiLink_), below = sign || get;
+    const float textW = rowW - 16 - (below ? 0 : 104), h = tall(aiDetail_, textW);
+    place(aiStatus_, l + 16, y + 9, textW, 18);
+    place(aiDetail_, l + 16, y + 27, textW, h);
+    dot_ = {Px(l), Px(y + 14.5f), Px(l) + Px(8), Px(y + 14.5f) + Px(8)};
+    float end = y + 27 + h + 10;
+    if (below) {
+      place(aiSignIn_, l + 16, end - 2, 84, 28);
+      place(aiCheck_, sign ? l + 108 : l + 16, end - 2, 96, 28);
+      place(aiLink_, r - 130, end + 3, 130, 18);
+      end += 36;
+    } else {
+      end = std::max(end, y + 48);
+      place(aiCheck_, r - 96, (y + end) / 2 - 14, 96, 28);
+    }
+    line(end);
+    const float ch = tall(codexStatus_, rowW - 16);
+    place(codexTitle_, l + 16, end + 9, rowW - 16, 18);
+    place(codexStatus_, l + 16, end + 27, rowW - 16, ch);
+    group(y, end + 27 + ch + 10);
+    y = end + 27 + ch + 20;
+    const float dh = tall(aiDesc_, inner - 4);
+    place(aiDesc_, kPad + 2, y, inner - 4, dh);
+    y += dh;
   }
-  place(remove_, kPad, g + 176, 112, 32);
-  place(save_, kW - kPad - 96, g + 176, 96, 32);
-  // AI sorting
-  place(aiTitle_, kPad, g, inner, 28);
-  place(aiDesc_, kPad, g + 34, inner, 56);
-  place(aiStatus_, kPad + 20, g + 94, inner - 20, 24);
-  place(aiDetail_, kPad + 20, g + 120, inner - 20, 38);
-  place(aiCheck_, kPad + 20, g + 164, 116, 32);
-  place(aiSignIn_, kPad + 20 + 124, g + 164, 100, 32);
-  place(aiLink_, kW - kPad - 170, g + 170, 170, 22);
-  place(codexTitle_, kPad, g + 222, inner, 22);
-  place(codexStatus_, kPad, g + 246, inner, 38);
-  // Footer
-  place(resultLabel_, kPad, kH - 46, inner - 110, 20);
-  place(close_, kW - kPad - 96, kH - 52, 96, 34);
+  // What just happened, only when there is something to say.
+  if (const float h = tall(resultLabel_, inner - 4)) {
+    place(resultLabel_, kPad + 2, y + 10, inner - 4, h);
+    y += 10 + h;
+  } else {
+    place(resultLabel_, kPad + 2, 0, 0, 0);
+  }
+  y += kPad;
+  // The top edge stays where it is, unless the page would run off the bottom of the screen.
+  RECT wr{};
+  GetWindowRect(hwnd_, &wr);
+  MONITORINFO mi{sizeof(mi)};
+  GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+  const int top = std::max<int>(mi.rcWork.top, std::min<int>(wr.top, mi.rcWork.bottom - Px(y)));
+  SetWindowPos(hwnd_, nullptr, wr.left, top, Px(kW), Px(y), SWP_NOZORDER | SWP_NOACTIVATE);
 }
+
+bool SettingsWindow::Plain(HWND c) const { return c == heading_ || c == desc_ || c == aiDesc_ || c == resultLabel_; }
 
 void SettingsWindow::SetOpacityText() {
   const int pos = static_cast<int>(SendMessageW(slider_, TBM_GETPOS, 0, 0));
   SetWindowTextW(opacityValue_, opacityLocked ? L"100%" : (std::to_wstring(pos) + L"%").c_str());
   SetWindowTextW(opacityNote_, opacityLocked
-                                   ? L"Windows has transparency effects off, so Pebble stays fully opaque."
-                                   : L"Pebble is fully visible whenever you point at it or use it.");
+                                   ? L"Windows has transparency off"
+                                   : L"Solid when you point at it");
 }
 
 void SettingsWindow::ToggleStartup() {
@@ -409,54 +416,6 @@ void SettingsWindow::ToggleStartup() {
   startup = onStartup ? onStartup(want) : want;
   InvalidateRect(switch_, nullptr, TRUE);
   if (startup != want) SetResult(L"Windows didn\u2019t accept the startup change.", Rgb(theme::Overdue));
-}
-
-ID2D1DCRenderTarget* SettingsWindow::BeginD2D(HDC dc, const RECT& rc) {
-  if (!d2d_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_.GetAddressOf()))) return nullptr;
-  if (!d2dRt_) {
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                                                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
-                                                    96.f, 96.f);
-    if (FAILED(d2d_->CreateDCRenderTarget(&props, &d2dRt_))) return nullptr;
-  }
-  if (FAILED(d2dRt_->BindDC(dc, &rc))) return nullptr;
-  d2dRt_->BeginDraw();
-  return d2dRt_.Get();
-}
-
-namespace {
-D2D1_COLOR_F Col(uint32_t c, float a = 1.f) {
-  return D2D1::ColorF(((c >> 16) & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f, (c & 0xFF) / 255.f, a);
-}
-}  // namespace
-
-// The startup switch: a pill that fills cyan with the knob on the right when on.
-void SettingsWindow::DrawSwitch(const DRAWITEMSTRUCT* d, bool on) {
-  ID2D1DCRenderTarget* rt = BeginD2D(d->hDC, d->rcItem);
-  if (!rt) return;
-  ComPtr<ID2D1SolidColorBrush> b;
-  rt->CreateSolidColorBrush(Col(theme::base::Surface), &b);
-  rt->Clear(Col(theme::base::Surface));
-  const float w = static_cast<float>(d->rcItem.right - d->rcItem.left), hh = static_cast<float>(d->rcItem.bottom - d->rcItem.top);
-  const float m = static_cast<float>(Px(2)), rad = (hh - 2 * m) / 2;
-  const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(D2D1::RectF(m, m, w - m, hh - m), rad, rad);
-  if (on) {
-    b->SetColor(Col(theme::base::Cyan));
-    rt->FillRoundedRectangle(pill, b.Get());
-  } else {
-    b->SetColor(Col(theme::base::Field));
-    rt->FillRoundedRectangle(pill, b.Get());
-    b->SetColor(Col(theme::TextTertiary));
-    rt->DrawRoundedRectangle(pill, b.Get(), 1.f);
-  }
-  if (d->itemState & ODS_FOCUS) {
-    b->SetColor(Col(theme::Accent, 0.9f));
-    rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.75f, 0.75f, w - 0.75f, hh - 0.75f), rad + m, rad + m), b.Get(), 1.5f);
-  }
-  const float kr = rad - Px(3), kx = on ? w - m - rad : m + rad;
-  b->SetColor(Col(on ? theme::OnAccent : theme::TextSecondary));
-  rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, hh / 2), kr, kr), b.Get());
-  rt->EndDraw();
 }
 
 void SettingsWindow::SetUpdate(Update state, const std::wstring& version) {
@@ -500,13 +459,19 @@ void SettingsWindow::Refresh() {
   statusColor_ = Rgb(has ? theme::Success : theme::TextTertiary);
   SetWindowTextW(statusLabel_, status_.c_str());
   EnableWindow(remove_, has);
+  // One place for the one that helps: get a key, or remove the saved one.
+  ShowWindow(link_, page_ == kVoice && !has ? SW_SHOWNA : SW_HIDE);
+  ShowWindow(remove_, page_ == kVoice && has ? SW_SHOWNA : SW_HIDE);
   SetWindowTextW(save_, has ? L"Replace" : L"Save");
 }
 
 void SettingsWindow::SetResult(const std::wstring& text, COLORREF color) {
   result_ = text;
   resultColor_ = color;
+  if (!hwnd_) return;
   SetWindowTextW(resultLabel_, text.c_str());
+  Layout();
+  InvalidateRect(resultLabel_, nullptr, TRUE);
 }
 
 void SettingsWindow::Save() {
@@ -596,43 +561,29 @@ LRESULT CALLBACK SettingsWindow::Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
+  if (LRESULT out = 0; darkui::HandleFrame(hwnd_, msg, wp, lp, Px(kHeader), out)) return out;
   switch (msg) {
     case WM_ERASEBKGND: {
       RECT rc;
       GetClientRect(hwnd_, &rc);
       HDC dc = reinterpret_cast<HDC>(wp);
       FillRect(dc, &rc, bg_);
-      HBRUSH line = CreateSolidBrush(Rgb(theme::base::CardEdge));
-      if (page_ == kVoice) darkui::PaintFields(hwnd_, dc, {edit_}, dpi_);
-      std::vector<float> lines = {kTop - 8};
-      if (page_ == kGeneral) lines.push_back(kTop + 190), lines.push_back(kTop + 284);
-      if (page_ == kAi) lines.push_back(kTop + 208);
-      lines.push_back(kH - 64);
-      for (float y : lines) {
-        RECT l{Px(kPad), Px(y), rc.right - Px(kPad), Px(y) + 1};
-        FillRect(dc, &l, line);
-      }
-      DeleteObject(line);
+      std::vector<darkui::Panel> panels = {{track_, theme::base::Field, darkui::GroupEdge, 8}};
+      for (const RECT& g : groups_) panels.push_back({g, darkui::GroupFill, darkui::GroupEdge, 9});
       if (page_ == kAi) {  // status dot: green ready, warm when something needs doing, grey while checking
         const uint32_t c = !aiChecked_ ? theme::TextTertiary : aiReady() ? theme::Success : theme::Overdue;
-        HBRUSH b = CreateSolidBrush(Rgb(c));
-        HPEN pen = CreatePen(PS_SOLID, 1, Rgb(c));
-        HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
-        const int cx = Px(kPad + 6), cy = Px(kTop + 106), r = Px(4.5f);
-        Ellipse(dc, cx - r, cy - r, cx + r, cy + r);
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(b);
-        DeleteObject(pen);
+        panels.push_back({dot_, c, c, 4});
       }
+      darkui::PaintPanels(hwnd_, dc, panels, lines_, dpi_);
+      if (page_ == kVoice) darkui::PaintFields(hwnd_, dc, {edit_}, dpi_);
       return 1;
     }
     case WM_CTLCOLORSTATIC: {
       HDC dc = reinterpret_cast<HDC>(wp);
       const HWND c = reinterpret_cast<HWND>(lp);
       COLORREF text = Rgb(theme::TextSecondary);
-      if (c == title_ || c == appearance_ || c == startupTitle_ || c == opacityValue_ || c == opacityLabel_ ||
-          c == startupLabel_ || c == ambLabel_ || c == updLabel_ || c == updTitle_ || c == aiTitle_ || c == aiStatus_ || c == codexTitle_)
+      if (c == heading_ || c == opacityLabel_ || c == startupLabel_ || c == ambLabel_ || c == updLabel_ || c == aiStatus_ ||
+          c == codexTitle_)
         text = Rgb(theme::TextPrimary);
       else if (c == statusLabel_) text = statusColor_;
       else if (c == updStatus_)
@@ -641,8 +592,8 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       else if (c == link_ || c == aiLink_) text = Rgb(theme::Accent);
       else if (c == resultLabel_) text = resultColor_;
       SetTextColor(dc, text);
-      SetBkColor(dc, Rgb(theme::base::Surface));
-      return reinterpret_cast<LRESULT>(bg_);
+      SetBkColor(dc, Rgb(Plain(c) ? theme::base::Surface : darkui::GroupFill));
+      return reinterpret_cast<LRESULT>(Plain(c) ? bg_ : group_);
     }
     case WM_CTLCOLOREDIT: {
       HDC dc = reinterpret_cast<HDC>(wp);
@@ -652,39 +603,29 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DRAWITEM: {
       const auto* d = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+      constexpr uint32_t kIn = darkui::GroupFill;
       for (int i = 0; i < 3; ++i)
-        if (d->hwndItem == tabs_[i]) {
-          DrawTab(d, i);
-          return TRUE;
-        }
-      if (d->hwndItem == updSwitch_) {
-        DrawSwitch(d, autoUpdate);
-        return TRUE;
-      }
-      if (d->hwndItem == ambSwitch_) {
-        DrawSwitch(d, ambient);
-        return TRUE;
-      }
-      if (d->hwndItem == switch_) {
-        DrawSwitch(d, startup);
-        return TRUE;
-      }
+        if (d->hwndItem == tabs_[i]) return darkui::DrawSegment(d, {.on = i == page_}, body_, strong_, dpi_), TRUE;
+      if (d->hwndItem == close_) return darkui::DrawClose(d, theme::base::Surface, dpi_), TRUE;
+      if (d->hwndItem == updSwitch_) return darkui::DrawSwitch(d, autoUpdate, kIn, dpi_), TRUE;
+      if (d->hwndItem == ambSwitch_) return darkui::DrawSwitch(d, ambient, kIn, dpi_), TRUE;
+      if (d->hwndItem == switch_) return darkui::DrawSwitch(d, startup, kIn, dpi_), TRUE;
       using darkui::Button;
-      if (d->hwndItem == save_) return darkui::DrawButton(d, Button::Primary, strong_, theme::base::Surface, dpi_), TRUE;
-      if (d->hwndItem == aiSignIn_) return darkui::DrawButton(d, Button::Primary, strong_, theme::base::Surface, dpi_), TRUE;
-      if (d->hwndItem == remove_) return darkui::DrawButton(d, Button::Danger, body_, theme::base::Surface, dpi_), TRUE;
+      if (d->hwndItem == save_) return darkui::DrawButton(d, Button::Primary, strong_, kIn, dpi_), TRUE;
+      if (d->hwndItem == aiSignIn_) return darkui::DrawButton(d, Button::Primary, strong_, kIn, dpi_), TRUE;
+      if (d->hwndItem == remove_) return darkui::DrawButton(d, Button::Danger, body_, kIn, dpi_), TRUE;
       if (d->hwndItem == updButton_) {
         const bool restart = update_ == Update::Ready || update_ == Update::Busy;  // now it's the thing to do
         return darkui::DrawButton(d, restart ? Button::Primary : Button::Secondary, restart ? strong_ : body_,
-                                  theme::base::Surface, dpi_), TRUE;
+                                  kIn, dpi_), TRUE;
       }
-      if (d->hwndItem == close_ || d->hwndItem == aiCheck_)
-        return darkui::DrawButton(d, Button::Secondary, body_, theme::base::Surface, dpi_), TRUE;
+      if (d->hwndItem == aiCheck_)
+        return darkui::DrawButton(d, Button::Secondary, body_, kIn, dpi_), TRUE;
       break;
     }
     case WM_NOTIFY: {
       auto* nm = reinterpret_cast<NMHDR*>(lp);
-      if (nm->hwndFrom == slider_ && nm->code == NM_CUSTOMDRAW) return darkui::DrawSlider(reinterpret_cast<NMCUSTOMDRAW*>(lp), theme::base::Surface, dpi_);
+      if (nm->hwndFrom == slider_ && nm->code == NM_CUSTOMDRAW) return darkui::DrawSlider(reinterpret_cast<NMCUSTOMDRAW*>(lp), darkui::GroupFill, dpi_);
       break;
     }
     case WM_HSCROLL:
@@ -712,7 +653,8 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_COMMAND:
       if (reinterpret_cast<HWND>(lp) == edit_ && (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS)) {
-        const RECT fr = darkui::FieldFrame(edit_, dpi_);
+        RECT fr = darkui::FieldFrame(edit_, dpi_);
+        InflateRect(&fr, 2, 2);
         InvalidateRect(hwnd_, &fr, TRUE);  // the frame lights up while typing
       }
       switch (LOWORD(wp)) {

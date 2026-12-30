@@ -40,7 +40,8 @@ constexpr double kRestartAfterIdleMs = 2 * 60 * 1000;  // untouched this long, P
 
 constexpr UINT_PTR kTimerMinute = 1, kTimerFlash = 2, kTimerHover = 3, kTimerVoice = 4, kTimerTranscribe = 5,
                      kTimerRaise = 6, kTimerFrame = 7, kTimerIdle = 8, kTimerAmbient = 9, kTimerAmbientSoon = 10,
-                     kTimerUpdate = 11, kTimerUpdateIdle = 12, kTimerRowDrag = 13;
+                     kTimerUpdate = 11, kTimerUpdateIdle = 12, kTimerRowDrag = 13, kTimerMusic = 14;
+constexpr int kMusicKey = 1;  // RegisterHotKey id
 constexpr UINT kAmbientEveryMs = 2500;  // the background is re-read this often while Pebble is shown
 constexpr double kIdleDelayMs = 1500;  // Pebble settles to its idle opacity this long after use
 
@@ -98,6 +99,7 @@ int App::Run(const Options& opt) {
   showExisting_ = RegisterWindowMessageW(L"Pebble.ShowExisting");
 
   if (!gfx_.Init() || !CreateWindowAndDevice()) return 1;
+  SetUpMusic();
   LoadData();
   LoadPrefs();
   engagedAt_ = MotionNow();  // starts fully visible, then settles to the idle opacity
@@ -165,6 +167,8 @@ int App::Run(const Options& opt) {
 // Stay above other always-on-top windows without activating.
 void App::RaiseTopmost() {
   SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  mini_.Raise();
+  musicButton_.Raise();
 }
 
 bool App::CreateWindowAndDevice() {
@@ -456,7 +460,7 @@ void App::Render() {
   motion_.SetFresh(false);
   const float flip = motion_.Spring(MKey("dock.flip"), 1.f, motion::Dock, 1.f);
   // At rest Pebble settles to its idle opacity; pointing at it or using it brings it straight back.
-  const bool engaged = tracking_ || mouseDown_ || ui_.mode != Mode::Capsule || !ui_.flash.empty() ||
+  const bool engaged = tracking_ || mini_.Hovered() || musicButton_.Hovered() || music_.Visible() || mouseDown_ || ui_.mode != Mode::Capsule || !ui_.flash.empty() ||
                        ui_.voice != Voice::Off || ui_.menuOpen || ui_.peek;
   if (engaged) engagedAt_ = nowMs;
   const double sinceUse = nowMs - engagedAt_;
@@ -465,6 +469,15 @@ void App::Render() {
   const float restTarget = resting && !osOpaque_ ? idleOpacity_ : 1.f;
   const float rest = motion_.Spring(MKey("win.rest"), restTarget, resting ? 700.f : motion::Hover, restTarget);
   winAlpha_ = motion_.Spring(MKey("win.alpha"), hidden_ ? 0.f : 1.f, motion::Fade, 0.f) * flip * rest;
+  // The music's strip over the words: while its button or itself is pointed at, long enough after to travel
+  // between them, and briefly when there is news (musicUntil_). Never over something being said or typed.
+  const bool restful = !ui_.orbShown && ui_.voice == Voice::Off;
+  const double musicNow = static_cast<double>(GetTickCount64());
+  if (mini_.Hovered() || musicButton_.Hovered()) musicUntil_ = std::max(musicUntil_, musicNow + 600);
+  const bool strip = music_.HasSong() && restful && ui_.mode != Mode::Capture && ui_.flash.empty() && !music_.Visible() && musicNow < musicUntil_;
+  if (strip) SetTimer(hwnd_, kTimerMusic, static_cast<UINT>(musicUntil_ - musicNow) + 20, nullptr);
+  miniA_ = motion_.Fade(MKey("mini.a"), strip, motion::Fade, 0.f);
+  musicA_ = motion_.Fade(MKey("music.btn"), restful, motion::Fade, 1.f);
   motion_.EndFrame();
   if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {
     rt_.Reset();
@@ -477,6 +490,7 @@ void App::Render() {
   BLENDFUNCTION bf{AC_SRC_OVER, 0, static_cast<BYTE>(std::lround(255 * std::clamp(winAlpha_, 0.f, 1.f))), AC_SRC_ALPHA};
   UpdateLayeredWindow(hwnd_, nullptr, &dst, &sz, memDC_, &src, 0, &bf, ULW_ALPHA);
   if (hidden_ && winAlpha_ <= 0.001f && IsWindowVisible(hwnd_)) ShowWindow(hwnd_, SW_HIDE);
+  ShowMini();
   if (ui_.fieldFocused) PositionIme();
   ++frames_;
   ScheduleFrames();
@@ -546,6 +560,7 @@ void App::UpdateHook() {
 void App::Expand() {
   if (!opt_.selfTest) CheckEngineSoon();  // only asks when the last answer is old
   RaiseTopmost();
+  music_.Hide();  // it hangs from the ring, which is about to move
   ui_.mode = Mode::Panel;
   ui_.peek = false;
   ui_.menuOpen = false;
@@ -1462,17 +1477,85 @@ bool App::SetStartWithWindows(bool on) {
 
 void App::ToggleMusic() {
   if (music_.Visible()) return music_.Hide(true);
+  music_.reducedMotion = ui_.reducedMotion;
+  // Under the toolbar, by its button; beside the list card when that is open.
+  const bool right = anchor_.h == HAlign::Right, up = anchor_.v == VAlign::Bottom;
+  const int gap = static_cast<int>(std::lround(8 * scale_));
+  const bool panel = ui_.mode == Mode::Panel;
+  const int in = static_cast<int>(std::lround(theme::PanelInset * scale_)), strip = static_cast<int>(std::lround(theme::StripH * scale_));
+  music_.Show(hwnd_, POINT{panel ? (right ? visual_.l + in - gap : visual_.r - in + gap) : (right ? visual_.r - gap : visual_.l + gap), up ? visual_.b - strip - gap : visual_.t + strip + gap}, right, up);
+}
+
+void App::SetUpMusic() {
   music_.offline = opt_.selfTest;
   music_.useAi = realAi_;
   music_.claudeExe = opt_.claudeExe;
   music_.onVolume = [this](int) { SavePrefs(); };
-  music_.reducedMotion = ui_.reducedMotion;
-  // Tucked in beside the list card, below the ring when the list opens downwards.
-  const bool right = anchor_.h == HAlign::Right, panel = ui_.mode == Mode::Panel;
-  const int gap = static_cast<int>(std::lround(8 * scale_));
-  const int in = panel ? static_cast<int>(std::lround(theme::PanelInset * scale_)) : 0;
-  const int down = panel && anchor_.v == VAlign::Top ? static_cast<int>(std::lround(theme::StripH * scale_)) + gap : 0;
-  music_.Show(hwnd_, POINT{right ? visual_.l + in - gap : visual_.r - in + gap, visual_.t + down}, right);
+  music_.onChange = [this] {
+    SyncMusicKey();
+    Render();
+  };
+  music_.onHide = [this] {  // closing the popover hands over to the strip
+    if (music_.HasSong()) ShowStrip();
+  };
+  mini_.onOpen = [this] { ToggleMusic(); };
+  mini_.onToggle = [this] { music_.TogglePlay(); };
+  mini_.onNext = [this] { music_.Next(); };
+  mini_.onHover = [this] { Render(); };
+  musicButton_.onOpen = mini_.onOpen;
+  musicButton_.onHover = mini_.onHover;
+  mini_.onMenu = [this] {
+    POINT pt;
+    GetCursorPos(&pt);
+    ShowMenu(pt);
+  };
+  musicButton_.onMenu = mini_.onMenu;
+  mini_.progress = [this] { return music_.Progress(); };
+  musicButton_.progress = mini_.progress;
+}
+
+void App::ShowStrip() {
+  musicUntil_ = std::max(musicUntil_, static_cast<double>(GetTickCount64()) + 1800);
+  Render();
+}
+
+void App::ShowMini() {
+  MiniLook m;
+  m.right = anchor_.h == HAlign::Right;
+  const int half = static_cast<int>(std::lround(theme::StripH * scale_ / 2));
+  m.midY = anchor_.v == VAlign::Bottom ? visual_.b - half : visual_.t + half;
+  m.scale = scale_;
+  // From just past the ring to just short of the buttons.
+  constexpr float kPast = 74, kShort = 130;
+  m.w = visual_.W() / scale_ - kPast - kShort;
+  m.x = visual_.l + static_cast<int>(std::lround((m.right ? kPast : kShort) * scale_));
+  const float shown = suppressed_ ? 0.f : winAlpha_;
+  m.alpha = shown * miniA_;
+  m.song = music_.HasSong();
+  m.playing = music_.Playing();
+  m.starting = music_.Starting();
+  m.still = ui_.reducedMotion || opt_.selfTest;
+  m.title = music_.current().title;
+  m.key = musicKey_;
+  mini_.Show(m);
+  const int edge = static_cast<int>(std::lround(theme::MusicIn * scale_));
+  m.button = true;
+  m.x = m.right ? visual_.r - edge : visual_.l + edge;
+  m.alpha = shown * musicA_;
+  musicButton_.Show(m);
+}
+
+void App::SyncMusicKey() {
+  const bool want = music_.HasSong() && !opt_.selfTest;
+  if (want == !musicKey_.empty()) return;
+  if (!want) {
+    UnregisterHotKey(hwnd_, kMusicKey);
+    musicKey_.clear();
+  } else if (RegisterHotKey(hwnd_, kMusicKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'S')) {
+    musicKey_ = L"Ctrl+Alt+S";
+  } else if (RegisterHotKey(hwnd_, kMusicKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M')) {
+    musicKey_ = L"Ctrl+Alt+M";  // another app has S
+  }
 }
 
 // Settings is a normal window: it takes focus because you asked for it.
@@ -1643,9 +1726,6 @@ void App::Activate(Act act, int arg, bool fromKeyboard) {
         break;
       }
       return OpenCapture();
-    case Act::Music:
-      ToggleMusic();
-      break;
     case Act::ViewMenu:
       ui_.menuOpen = !ui_.menuOpen;
       break;
@@ -2053,7 +2133,8 @@ void App::ShowMenu(POINT pt) {
     AppendMenuW(m, MF_STRING | (voice_.failNext ? MF_CHECKED : 0), IDM_VOICEFAIL, L"Voice fixture: fail next");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   if (undoCapture_) AppendMenuW(m, MF_STRING, IDM_UNDO, L"Undo last capture");
-  AppendMenuW(m, MF_STRING, IDM_MUSIC, L"Music\u2026");
+  // The menu can be seen in captures, so music is named there only when its button can't be shown.
+  if (!musicButton_.Available()) AppendMenuW(m, MF_STRING, IDM_MUSIC, L"Music\u2026");
   AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"Settings\u2026");
   AppendMenuW(m, MF_STRING, IDM_QUIT, L"Quit Pebble");
 
@@ -2116,7 +2197,8 @@ void App::CheckFullscreen() {
   if (fs != suppressed_) {
     suppressed_ = fs;
     if (!hidden_) ShowWindow(hwnd_, fs ? SW_HIDE : SW_SHOWNOACTIVATE);
-    if (!fs) Render();
+    if (fs) mini_.Hide(), musicButton_.Hide();
+    else Render();
   }
 }
 
@@ -2129,7 +2211,7 @@ LRESULT CALLBACK App::MouseHook(int code, WPARAM wp, LPARAM lp) {
     const bool inEditor = g_app->editor_.hwnd() && GetWindowRect(g_app->editor_.hwnd(), &er) && PtInRect(&er, m->pt);
     RECT mr{};
     const bool inMusic = g_app->music_.Visible() && GetWindowRect(g_app->music_.hwnd(), &mr) && PtInRect(&mr, m->pt);
-    if (!g_app->menuOpen_ && !inEditor && !inMusic && !g_app->visual_.Contains(m->pt.x, m->pt.y))
+    if (!g_app->menuOpen_ && !inEditor && !inMusic && !g_app->mini_.Contains(m->pt) && !g_app->musicButton_.Contains(m->pt) && !g_app->visual_.Contains(m->pt.x, m->pt.y))
       PostMessageW(g_app->hwnd_, WM_APP_OUTSIDE, 0, 0);
   }
   return CallNextHookEx(nullptr, code, wp, lp);
@@ -2167,6 +2249,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   switch (msg) {
+    case WM_HOTKEY:
+      if (wp == kMusicKey) {
+        music_.TogglePlay();
+        ShowStrip();
+      }
+      return 0;
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
     case WM_ACTIVATE:
@@ -2255,6 +2343,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp) {
           if (aiJob_) ShowSorting();
           Render();
           break;
+        case kTimerMusic:
+          KillTimer(hwnd_, kTimerMusic);
+          Render();
+          return 0;
         case kTimerIdle:
           KillTimer(hwnd_, kTimerIdle);
           Render();
@@ -2373,6 +2465,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (wp) SavePrefs();
       return 0;
     case WM_DESTROY:
+      music_.onChange = music_.onHide = nullptr;
+      UnregisterHotKey(hwnd_, kMusicKey);
+      mini_.Close();
+      musicButton_.Close();
       SavePrefs();
       StopVoice();  // close the mic and wipe any held audio before exit
       if (aiJob_) aiJob_->Cancel();  // the capture stays pending and is sorted at the next start

@@ -17,6 +17,7 @@
 #include "../ui/Views.h"
 #include "../ai/Claude.h"
 #include "../voice/Deepgram.h"
+#include "MiniPlayer.h"
 #include "MusicWindow.h"
 #include "Settings.h"
 #include "TaskEditor.h"
@@ -94,7 +95,13 @@ class App {
   void SendAudio();
   void VoiceFail(const std::wstring& label, bool canRetry, bool needsKey = false);
   void OpenSettings(int page = -1);
-  void ToggleMusic();  // the music popover, beside the list
+  void ToggleMusic();  // the music popover, under the ring
+  // The mini player on the toolbar, and the one key that pauses and resumes from anywhere. The key is
+  // Pebble's only while a song is loaded; the rest of the time it belongs to whichever app you're in.
+  void SetUpMusic();
+  void ShowMini();
+  void ShowStrip();  // for a moment: a song started, or the key was pressed
+  void SyncMusicKey();
   // The orb's identity follows the engine Pebble will actually use next. Sources, all event-driven:
   // the last known value at start, a status check after start (and again when the list is opened, if
   // the last answer is over 10 minutes old: Claude Code may have been installed or signed in since),
@@ -192,6 +199,11 @@ class App {
   SettingsWindow settings_;
   TaskEditor editor_;
   MusicWindow music_;
+  MiniPlayer mini_, musicButton_;
+  double musicUntil_ = 0;        // the strip shows until then
+  float miniA_ = 0;              // its opacity
+  float musicA_ = 0;             // the music button's opacity
+  std::wstring musicKey_;        // the pause key's name, empty when there is none
   int lastRowClick_ = 0;           // a second click on the same row soon after opens its details
   ULONGLONG lastRowClickAt_ = 0;
   struct QueuedCapture {

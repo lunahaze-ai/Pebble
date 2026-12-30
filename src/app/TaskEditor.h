@@ -48,9 +48,7 @@ class TaskEditor {
   void Create(HWND owner);
   void MakeFonts();
   void Layout();
-  void DrawSegment(const DRAWITEMSTRUCT* d, int group, int i);
-  void DrawChip(const DRAWITEMSTRUCT* d, int i);
-  void DrawListButton(const DRAWITEMSTRUCT* d);
+  bool ChipOn(int i) const;
   void PickList();
   void PlaceField(HWND h, float x, float y, float w, float hgt);
   int Px(float dip) const;
@@ -72,9 +70,12 @@ class TaskEditor {
   HWND hint_[3] = {};        // what each date field reads as
   HWND chip_[5] = {};        // deadline shortcuts
   HWND list_ = nullptr;      // a button showing the list; opens a menu of the lists
-  HWND delete_ = nullptr, done_ = nullptr, footer_ = nullptr;
+  HWND delete_ = nullptr, done_ = nullptr, footer_ = nullptr, heading_ = nullptr, close_ = nullptr;
+  RECT track_[2] = {};       // behind the priority and urgency choices
+  std::vector<RECT> lines_;
+  bool period_ = true;       // the Starts row is there (a repeating task has no period)
   HFONT body_ = nullptr, strong_ = nullptr, small_ = nullptr, titleFont_ = nullptr, tiny_ = nullptr;
-  HBRUSH bg_ = nullptr, field_ = nullptr;
+  HBRUSH bg_ = nullptr, field_ = nullptr, off_ = nullptr;
   HICON icon_ = nullptr;
   UINT dpi_ = 96;
   int id_ = 0;

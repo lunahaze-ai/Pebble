@@ -146,7 +146,7 @@ MusicWindow::~MusicWindow() {
 
 int MusicWindow::Px(float dip) const { return static_cast<int>(std::lround(dip * dpi_ / 96.f)); }
 
-void MusicWindow::Show(HWND owner, POINT corner, bool dockedRight) {
+void MusicWindow::Show(HWND owner, POINT corner, bool dockedRight, bool up) {
   if (!hwnd_) Create(owner);
   if (!hwnd_) return;
   if (const UINT dpi = GetDpiForWindow(owner); dpi != dpi_) {
@@ -162,6 +162,7 @@ void MusicWindow::Show(HWND owner, POINT corner, bool dockedRight) {
   SendMessageW(hwnd_, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS), 0);  // outlines come with the keyboard
   at_ = corner;
   dockedRight_ = dockedRight;
+  up_ = up;
   SetPrivate(true);  // before it is ever visible
   if (!Private()) return;
   alpha_ = Still() ? 1.f : 0.f;
@@ -198,6 +199,7 @@ void MusicWindow::Hide(bool giveFocusBack) {
   if (giveFocusBack && before_ && IsWindow(before_)) SetForegroundWindow(before_);
   before_ = nullptr;
   Changed();
+  if (onHide) onHide();
 }
 
 void MusicWindow::Changed() {
@@ -335,11 +337,12 @@ void MusicWindow::Layout() {
 void MusicWindow::Place() {
   const int w = Px(kW), h = static_cast<int>(std::lround(height_));
   const int left = dockedRight_ ? at_.x - w : at_.x;
-  RECT at{left, at_.y, left + w, at_.y + target_};
+  const int top = up_ ? at_.y - target_ : at_.y;
+  RECT at{left, top, left + w, top + target_};
   MONITORINFO mi{sizeof(mi)};
   GetMonitorInfoW(MonitorFromRect(&at, MONITOR_DEFAULTTONEAREST), &mi);
   const int x = std::clamp(at.left, mi.rcWork.left, std::max(mi.rcWork.left, mi.rcWork.right - w));
-  const int y = std::clamp(at.top, mi.rcWork.top, std::max(mi.rcWork.top, mi.rcWork.bottom - target_));
+  const int y = (up_ ? target_ - h : 0) + std::clamp(at.top, mi.rcWork.top, std::max(mi.rcWork.top, mi.rcWork.bottom - target_));
   const int slide = static_cast<int>(std::lround((1 - alpha_) * Px(8))) * (dockedRight_ ? 1 : -1);
   SetLayeredWindowAttributes(hwnd_, 0, static_cast<BYTE>(std::lround(alpha_ * 255)), LWA_ALPHA);
   SetWindowPos(hwnd_, nullptr, x + slide, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);

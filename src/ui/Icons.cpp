@@ -148,12 +148,21 @@ void IconChevron(Gfx& g, float cx, float cy, float s, bool down, uint32_t rgb, f
   p.Stroke(rgb, a, w);
 }
 
-void IconNote(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a, float w) {
-  const float r = s * 0.17f, x = cx + s * 0.06f, top = cy - s * 0.42f, foot = cy + s * 0.26f;
-  g.StrokeCircle(x - r, foot, r, rgb, a, w);
+// A solid triangle pointing right, with softened corners.
+void IconPlay(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a) {
   Path p(g);
-  p.Begin(x, foot).To(x, top).To(x + s * 0.3f, top + s * 0.17f).End();
-  p.Stroke(rgb, a, w);
+  p.Begin(cx - s * 0.36f, cy - s * 0.46f, true).To(cx + s * 0.46f, cy).To(cx - s * 0.36f, cy + s * 0.46f).End(true);
+  p.Fill(rgb, a);
+  p.Stroke(rgb, a, s * 0.16f);
+}
+
+// Lines of text with a cursor at the end of the last one.
+void IconText(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a, float w) {
+  const float l = cx - s * 0.42f, r = cx + s * 0.42f;
+  g.Line(l, cy - s * 0.32f, r, cy - s * 0.32f, rgb, a, w);
+  g.Line(l, cy, cx + s * 0.1f, cy, rgb, a, w);
+  g.Line(l, cy + s * 0.32f, cx - s * 0.02f, cy + s * 0.32f, rgb, a, w);
+  g.Line(cx + s * 0.32f, cy - s * 0.04f, cx + s * 0.32f, cy + s * 0.38f, rgb, a, w);
 }
 
 void IconX(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a, float w) {

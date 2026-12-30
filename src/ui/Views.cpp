@@ -23,7 +23,7 @@ constexpr float kListTop = 46;    // the list starts below "Today ⌄"
 constexpr float kFootH = 72;      // the add-task field and its padding
 constexpr float kMinListH = 96;   // room for the view menu and the empty state
 constexpr float kTextIn = 84;     // capsule text starts this far from the free end (past the ring)
-constexpr float kButtonsIn = 94;  // ...and ends this far from the docked edge (+ and mic)
+constexpr float kButtonsIn = 134; // ...and ends this far from the docked edge (+, mic and music)
 constexpr float kPillFree = 20, kOrbPillFree = 4;
 constexpr float kIdentityBox = 30;  // the orb logo's shared optical box (DIP)
 constexpr float kBleed = 48;      // bodies run past the docked edge, where the window clips them
@@ -471,7 +471,7 @@ void DrawInfo(ViewCtx& c, const Geo& geo, bool interactive) {
     c.ui.capsuleTime = k.relative;
   }
 
-  const float plusX = geo.EdgeX(70), micX = geo.EdgeX(30);
+  const float plusX = geo.EdgeX(PlusIn), micX = geo.EdgeX(MicIn);
   // Two different shapes, not two similar icons: typing is a quiet outlined button, voice a filled one.
   const float addH = c.m.Fade(MKey("hov.add"), Hovered(c, Act::Add), motion::Hover);
   g.FillCircle(plusX, sy, 15, White, 0.04f + 0.06f * addH);
@@ -491,15 +491,15 @@ void DrawCaptureField(ViewCtx& c, const Geo& geo, bool interactive) {
   Gfx& g = c.g;
   UiState& ui = c.ui;
   const float sy = geo.Sy();
-  const float micX = geo.EdgeX(30);
-  float fieldEdge = 52;  // distance of the field's end from the docked edge
+  const float micX = geo.EdgeX(MicIn);
+  float fieldEdge = 92;  // distance of the field's end from the docked edge
   const float keyA = c.m.Fade(MKey("cap.enter"), !ui.edit.text.empty(), motion::Hover);
   if (keyA > 0.01f) {
     const float kw = g.TextWidth(L"Enter", Font::Tiny) + 12;
-    const D2D1_RECT_F kc = geo.FromEdge(54, 54 + kw, sy - 10, sy + 10);
+    const D2D1_RECT_F kc = geo.FromEdge(94, 94 + kw, sy - 10, sy + 10);
     g.StrokeRR(kc, 5, White, 0.2f * keyA, 1.f);
     g.Text(L"Enter", Font::Tiny, kc, TextSecondary, keyA, DWRITE_TEXT_ALIGNMENT_CENTER);
-    if (!ui.edit.text.empty()) fieldEdge = 54 + kw + 10;
+    if (!ui.edit.text.empty()) fieldEdge = 94 + kw + 10;
   }
   const D2D1_RECT_F fr = geo.Span(kTextIn, fieldEdge, sy - 20, sy + 20);
   DrawField(c, fr, L"Add a task\u2026");
@@ -1060,16 +1060,8 @@ void DrawPanel(ViewCtx& c, D2D1_SIZE_F size) {
     AddHit(c, hr, Act::ViewMenu, 0, true, std::wstring(L"View: ") + name);
     const std::wstring left = L.left ? std::to_wstring(L.left) + L" left" : L"All done";
     const auto ls = c.m.Swap(MKey("view.left", tabBits), left);
-    if (ls.prev) g.Text(*ls.prev, Font::Small, R(W / 2, 6, W - 48, 42), TextSecondary, ls.out(), DWRITE_TEXT_ALIGNMENT_TRAILING);
-    g.Text(left, Font::Small, R(W / 2, 6, W - 48, 42), TextSecondary, ls.in(), DWRITE_TEXT_ALIGNMENT_TRAILING);
-    // Music: one quiet note at the end of the header. It never says whether something is playing: the list
-    // can be seen in screenshots and shared screens, and the music is only for you.
-    const D2D1_RECT_F mr = R(W - 43, 8, W - 11, 40);
-    const float mh = c.m.Fade(MKey("hov.music"), Hovered(c, Act::Music), motion::Hover);
-    if (mh > 0.01f) g.FillRR(mr, 9, White, 0.06f * mh);
-    IconNote(g, W - 27, 24, 17, TextSecondary, 0.7f + 0.3f * mh);
-    if (Focused(c, Act::Music)) FocusRing(c, mr, 9);
-    AddHit(c, mr, Act::Music, 0, true, L"Music");
+    if (ls.prev) g.Text(*ls.prev, Font::Small, R(W / 2, 6, W - 20, 42), TextSecondary, ls.out(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    g.Text(left, Font::Small, R(W / 2, 6, W - 20, 42), TextSecondary, ls.in(), DWRITE_TEXT_ALIGNMENT_TRAILING);
   }
 
   // Scrolling list. Rows glide to their slots; new rows unfold; a ticked row shows its check, then folds away.

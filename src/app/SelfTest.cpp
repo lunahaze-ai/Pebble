@@ -295,6 +295,19 @@ int SelfTest::RunShots() {
       DestroyWindow(e);
     }
   }
+  // A task without a deadline.
+  {
+    a_.OpenEditor(TaskId(L"Buy coffee"));
+    Pump(300);
+    if (HWND e = a_.editor_.hwnd()) {
+      SetFocus(a_.editor_.segment(1, 0));
+      RECT wr{};
+      GetWindowRect(e, &wr);
+      RECT area{wr.left - 12, wr.top - 12, wr.right + 12, wr.bottom + 12};
+      Capture(L"p25-details-plain", &area, 200);
+      DestroyWindow(e);
+    }
+  }
   // Settings, each page.
   {
     a_.OpenSettings(SettingsWindow::kGeneral);
@@ -302,10 +315,34 @@ int SelfTest::RunShots() {
     for (int pg = 0; pg < 3; ++pg) {
       a_.settings_.ShowPage(pg);
       Pump(500);
+      for (int i = 0; pg == 2 && i < 80 && !a_.settings_.aiChecked(); ++i) Pump(100);
       RECT sr{};
       GetWindowRect(a_.settings_.hwnd(), &sr);
       RECT area{sr.left - 12, sr.top - 12, sr.right + 12, sr.bottom + 12};
       Capture(names[pg], &area, 200);
+    }
+    // The states that are seldom seen: something to do on the AI page, a mistake on the Voice one.
+    {
+      auto snap = [&](const wchar_t* name) {
+        Pump(200);
+        RECT sr{};
+        GetWindowRect(a_.settings_.hwnd(), &sr);
+        RECT area{sr.left - 12, sr.top - 12, sr.right + 12, sr.bottom + 12};
+        Capture(name, &area, 200);
+        return sr.bottom - sr.top;
+      };
+      EngineStatus s;
+      a_.settings_.Pretend(s);
+      snap(L"p21-ai-missing");
+      s.installed = s.signInKnown = true;
+      a_.settings_.Pretend(s);
+      snap(L"p22-ai-signin");
+      a_.settings_.ShowPage(SettingsWindow::kVoice);
+      const LONG before = snap(L"p23-voice");
+      SetWindowTextW(a_.settings_.edit(), L"");
+      SendMessageW(a_.settings_.hwnd(), WM_COMMAND, IDOK, 0);  // nothing pasted: nothing is checked or stored
+      Check(snap(L"p24-voice-mistake") > before && !a_.settings_.ResultText().empty(),
+            "Settings makes room for a message, and only then");
     }
     // "Check for updates": the answers it can give, without touching GitHub.
     using U = SettingsWindow::Update;
@@ -349,18 +386,40 @@ int SelfTest::RunShots() {
   }
   // Music: the popover in each state. No network and no sound here.
   {
+    a_.Collapse(false);  // ends the voice pictures: the music button steps aside for those
     a_.Expand();
     Pump(700);
-    Check(Find(Act::Music) != nullptr, "the list's header has the music note");
-    a_.Activate(Act::Music, 0, false);
+    using Part = MiniPlayer::Part;
+    MiniPlayer& mini = a_.mini_;
+    MiniPlayer& button = a_.musicButton_;
+    auto press = [&](MiniPlayer& w, Part p) {
+      POINT pt = w.PartAt(p);
+      RECT r{};
+      GetWindowRect(w.hwnd(), &r);
+      const LPARAM at = MAKELPARAM(pt.x - r.left, pt.y - r.top);
+      SendMessageW(w.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, at);
+      SendMessageW(w.hwnd(), WM_LBUTTONUP, 0, at);
+    };
+    auto click = [&](Part p) { press(p == Part::Open ? button : mini, p); };
+    Check(button.Visible() && button.Private() && !mini.Visible(), "the music button is on the toolbar, left out of screenshots");
+    {
+      const Hit* mic = Find(Act::CapsuleMic);
+      const POINT at = button.PartAt(Part::Open);
+      const float x = (at.x - a_.visual_.l) / a_.scale_, y = (at.y - a_.visual_.t) / a_.scale_;
+      const float gap = mic ? std::abs(x - (mic->r.left + mic->r.right) / 2) : 0.f;
+      Check(mic && gap > 36 && gap < 44 && std::abs(y - (mic->r.top + mic->r.bottom) / 2) < 1.5f,
+            "it sits right next to the voice button, in line with it");
+    }
+    click(Part::Open);
     MusicWindow& mw = a_.music_;
     Check(mw.Visible(), "the note opens the music popover");
     Check(mw.Private(), "it opens left out of screenshots and screen sharing");
-    a_.Activate(Act::Music, 0, false);
+    click(Part::Open);
     mw.SetPrivate(false);
-    a_.Activate(Act::Music, 0, false);
+    click(Part::Open);
     Check(mw.Visible() && mw.Private(), "...every time it opens");
     mw.SetPrivate(false);  // only for the pictures below
+    button.SetPrivate(false);
     auto shot = [&](const wchar_t* name) {
       Pump(300);
       RECT r{};
@@ -381,6 +440,7 @@ int SelfTest::RunShots() {
     shot(L"p32-music-list");
     mw.PlayAt(2);
     Check(mw.Playing() && mw.current().id == L"c", "picking a song plays it");
+    Check(!mini.Visible(), "the toolbar's strip waits while the popover is open");
     SetWindowTextW(mw.field(), L"slow piano, rainy night");
     SendMessageW(mw.list(), WM_MOUSEMOVE, 0, MAKELPARAM(40, 40));  // points at the second song
     shot(L"p33-music-playing");
@@ -413,7 +473,87 @@ int SelfTest::RunShots() {
     shot(L"p35-music-other-list");
     a_.Collapse(false);
     Check(!mw.Visible() && mw.Playing(), "closing the list closes the popover, not the music");
+    // The strip on the toolbar, in each state. It never reaches past the toolbar, or changes its size.
+    a_.musicUntil_ = 0;
+    a_.Render();
+    Pump(300);
+    Check(!mini.Visible() && button.Visible(), "at rest only the button is there");
+    const LONG plain = a_.visual_.W();
+    button.Point(Part::Open);
+    Pump(400);
+    {
+      RECT m{};
+      GetWindowRect(mini.hwnd(), &m);
+      Check(mini.Visible() && mini.Private(), "pointing at the button shows the song, left out of screenshots");
+      Check(m.left > a_.visual_.l && m.right < a_.visual_.r && m.top >= a_.visual_.t && m.bottom <= a_.visual_.b && a_.visual_.W() == plain,
+            "it stays inside the toolbar, which keeps its size");
+    }
+    mini.SetPrivate(false);
+    button.Point(Part::None);
+    auto look = [&](const wchar_t* name) {
+      Pump(300);
+      RECT area{a_.visual_.l - 14, a_.visual_.t - 14, a_.visual_.r + 14, a_.visual_.b + 14};
+      Capture(name, &area, 100);
+    };
+    press(button, Part::Open);
+    {
+      RECT m{}, b{};
+      GetWindowRect(mw.hwnd(), &m);
+      GetWindowRect(button.hwnd(), &b);
+      Check(mw.Visible() && (m.top >= b.bottom || m.bottom <= b.top) && m.left < b.right && m.right > b.left,
+            "from the closed toolbar the popover opens right by its button");
+      mw.SetPrivate(false);
+      RECT area{std::min<LONG>(m.left, a_.visual_.l) - 150, std::min<LONG>(m.top, a_.visual_.t) - 14, a_.visual_.r + 14,
+                std::max<LONG>(m.bottom, a_.visual_.b) + 14};
+      Capture(L"p42-mini-popover", &area, 200);
+    }
+    press(button, Part::Open);
+    Check(!mw.Visible(), "the button closes it again");
+    a_.musicKey_ = L"Ctrl+Alt+S";
+    a_.musicUntil_ = 0;
+    a_.Render();
+    look(L"p36-mini-playing");
+    button.Point(Part::Open);
+    look(L"p37-mini-pointed");
+    button.Point(Part::None);
+    mini.Point(Part::Pause);
+    a_.Render();
+    look(L"p38-mini-key");
+    const std::wstring was = mw.current().id;
+    click(Part::Pause);
+    Check(!mw.Playing() && mw.HasSong(), "pause on the toolbar pauses");
+    look(L"p39-mini-paused");
+    SendMessageW(a_.hwnd_, WM_HOTKEY, 1, 0);
+    mini.Point(Part::None);
+    Pump(900);
+    Check(mw.Playing() && mini.Visible(), "the pause key resumes, and the strip says so for a moment");
+    click(Part::Next);
+    Check(mw.current().id != was, "next on the toolbar plays the next song");
+    a_.ui_.tucked = true;
+    a_.Render();
+    look(L"p40-mini-orb");
+    Check(!button.Visible(), "tucked into the orb, the music button goes away");
+    Check(!mini.Visible(), "...and nothing sticks out beside the orb");
+    a_.ui_.tucked = false;
+    const Anchor dock = a_.anchor_;
+    UINT dpi = 96;
+    a_.anchor_.h = HAlign::Left;
+    a_.anchor_.x = a_.WorkArea(&dpi).l;
+    mini.Point(Part::None);
+    button.Point(Part::Open);
+    a_.Render();
+    look(L"p41-mini-left");
+    a_.anchor_ = dock;
+    a_.SetHidden(true);
+    Pump(100);
+    Check(!mini.Visible() && mw.Playing(), "hiding Pebble hides the music's controls, not the music");
+    a_.SetHidden(false);
+    Pump(100);
+    Pump(300);
+    Check(button.Visible(), "...and they come back with it");
+    button.Point(Part::None);
     mw.TogglePlay();
+    a_.musicKey_.clear();
   }
   fprintf(log_, "\n%d passed, %d failed\n", passes_, fails_);
   fclose(log_);

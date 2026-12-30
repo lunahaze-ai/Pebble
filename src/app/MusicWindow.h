@@ -24,6 +24,7 @@ class MusicWindow {
   ~MusicWindow();
 
   // Set by the app.
+  std::function<void()> onHide;     // the popover closed
   std::function<void()> onChange;          // playing, paused, stopped, shown or hidden
   std::function<void(int percent)> onVolume;
   bool useAi = false;                      // ask Claude Code to choose the searches
@@ -33,7 +34,8 @@ class MusicWindow {
   int volume = 35;                         // percent
 
   // corner: its top right on screen when Pebble is docked right, else its top left.
-  void Show(HWND owner, POINT corner, bool dockedRight);
+  // up: corner is its bottom instead, and it grows upwards.
+  void Show(HWND owner, POINT corner, bool dockedRight, bool up = false);
   void Hide(bool giveFocusBack = false);
   bool Visible() const { return hwnd_ && IsWindowVisible(hwnd_); }
   HWND hwnd() const { return hwnd_; }
@@ -45,6 +47,9 @@ class MusicWindow {
   void Hold(bool on);     // the microphone is open: stay quiet until it closes
   bool HasSong() const { return !current_.id.empty(); }
   bool Playing() const { return HasSong() && !paused_; }
+
+  bool Starting() const { return starting_; }
+  float Progress() const { return current_.seconds ? static_cast<float>(At() / current_.seconds) : 0.f; }
 
   // Out of screenshots and screen sharing (always, except while the self-test takes its pictures).
   void SetPrivate(bool on);
@@ -98,7 +103,7 @@ class MusicWindow {
   uint32_t surface_ = 0;
   UINT dpi_ = 96;
   POINT at_{};
-  bool dockedRight_ = true, moving_ = false;
+  bool dockedRight_ = true, up_ = false, moving_ = false;
   float alpha_ = 1, height_ = 0;  // as shown now
   int target_ = 0;                // the height it is easing to
   float lineY_ = 0;               // the progress line, 0 when there is none
