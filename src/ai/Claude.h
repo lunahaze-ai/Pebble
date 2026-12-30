@@ -14,6 +14,7 @@
 
 #include "../model/Tasks.h"
 #include "../store/Db.h"
+#include "../voice/Json.h"
 
 namespace pebble {
 
@@ -58,6 +59,8 @@ std::string AiRequest(const std::wstring& note, const std::vector<std::wstring>&
 std::string JsonQuote(const std::wstring& s);  // a JSON string literal, UTF-8
 
 // Reads the CLI's --output-format json envelope and validates the structured result.
+// The envelope alone: the structured result, or why there is none.
+AiError ReadClaudeEnvelope(const std::string& stdoutUtf8, Json& result, std::wstring& detail);
 AiResult ReadClaudeOutput(const std::string& stdoutUtf8, const LocalTime& now);
 
 // Turns validated items into rows, matching categories by name against the store as it is now.
@@ -116,6 +119,24 @@ struct AiRunOptions {
   bool keepRaw = false;
 };
 
+// The arguments for one question to Claude Code: no tools, nothing saved, an answer in the given schema.
+std::vector<std::wstring> ClaudeArgs(const std::string& schema, const std::string& systemPrompt);
+
+// One run of the CLI: input goes to its stdin, out is what it printed. Blocks; Cancel from any thread.
+class ClaudeCall {
+ public:
+  bool Run(const std::wstring& exe, const std::vector<std::wstring>& args, const std::string& input, int timeoutMs,
+           std::string& out, AiError& error, std::wstring& detail, DWORD* exitCode = nullptr);
+  void Cancel();
+  bool cancelled() const { return cancelled_; }
+  ~ClaudeCall();
+
+ private:
+  std::mutex mu_;
+  HANDLE job_ = nullptr;  // Job object holding claude and its children
+  std::atomic<bool> cancelled_{false};
+};
+
 class ParseJob {
  public:
   static constexpr WPARAM kParsed = 3;  // lParam: AiResult* (the receiver deletes it)
@@ -125,14 +146,11 @@ class ParseJob {
   static AiResult RunSync(const std::wstring& note, const std::vector<std::wstring>& categories, const LocalTime& now,
                           const AiRunOptions& opt);
   void Cancel();  // ends the process; the result arrives as Cancelled
-  ~ParseJob();
 
  private:
   AiResult Run(const std::wstring& note, const std::vector<std::wstring>& categories, const LocalTime& now,
                const AiRunOptions& opt);
-  std::mutex mu_;
-  HANDLE job_ = nullptr;  // Job object holding claude and its children
-  std::atomic<bool> cancelled_{false};
+  ClaudeCall call_;
 };
 
 }  // namespace pebble

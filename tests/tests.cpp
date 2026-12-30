@@ -22,6 +22,7 @@
 #include "../src/ui/Motion.h"
 #include "../src/app/Startup.h"
 #include "../src/app/Update.h"
+#include "../src/music/Songs.h"
 #include "../src/ui/Ambient.h"
 #include "../src/ui/Theme.h"
 
@@ -1060,6 +1061,72 @@ static void TestMotion() {
   CHECK(!m.Animating());
 }
 
+void TestSongs() {
+  // Claude's answer is checked: known genres and moods only, a few searches, plain words.
+  auto plan = [](const wchar_t* json, std::vector<SongQuery>& q) {
+    Json j;
+    return ParseJson(json, j) && ReadSongPlan(j, q);
+  };
+  std::vector<SongQuery> q;
+  CHECK(plan(L"{\"searches\":[{\"words\":\"rain  piano\\n\",\"genre\":\"classical\",\"mood\":\"Nope\"},"
+             L"{\"words\":\"\",\"genre\":\"Jazz\",\"mood\":\"\"},{\"words\":\"\",\"genre\":\"http://x\",\"mood\":\"\"},7]}", q));
+  CHECK(q.size() == 2 && q[0] == (SongQuery{L"rain piano", L"Classical", L""}) && q[1] == (SongQuery{L"Jazz", L"Jazz", L""}));
+  CHECK(!plan(L"{\"searches\":[]}", q) && !plan(L"{\"songs\":[\"x\"]}", q) && !plan(L"[]", q));
+  CHECK(plan(L"{\"searches\":[{\"words\":\"a\"},{\"words\":\"b\"},{\"words\":\"c\"},{\"words\":\"d\"},{\"words\":\"e\"},{\"words\":\"a\"}]}", q) &&
+        q.size() == kMaxSongQueries);
+  Json schema;
+  CHECK(ParseJson(FromUtf8(SongSchema()), schema));
+
+  // Without AI: the words that matter, and the genre they name.
+  q = PlanFromWords(L"Play me some calm jazz while I'm working, please");
+  CHECK(q.size() == 2 && q[0].genre == L"Jazz");
+  CHECK(q[0].words == L"calm jazz" && q[1] == (SongQuery{L"calm jazz", L"", L""}));
+  CHECK(PlanFromWords(L"play some music") == SongPresets()[0].queries);
+  CHECK(PlanFromWords(L"rainy night")[0] == (SongQuery{L"rainy night", L"", L""}));
+
+  // Too few songs: looser searches, never the same one again.
+  q = Widen({{L"calm piano writing", L"", L""}});
+  CHECK(q.size() == 2 && q[0].words == L"calm piano" && q[1].words == L"calm");
+  q = Widen({{L"focus", L"Ambient", L"Peaceful"}});
+  CHECK(q.size() == 2 && q[0] == (SongQuery{L"focus", L"Ambient", L""}) && q[1] == (SongQuery{L"focus", L"", L""}));
+  q = Widen({{L"rainy jazz instrumental", L"Jazz", L"Sophisticated"}});
+  CHECK(q.size() == 4 && q[1] == (SongQuery{L"rainy jazz", L"Jazz", L""}) && q[2].words == L"rainy" && q[3].genre.empty());
+
+  // Addresses: everything typed is encoded, so it can't become another parameter or another host.
+  CHECK(SongSearchUrl({L"r&b?limit=9 \u96E8", L"R&B/Soul", L""}) ==
+        L"https://api.audius.co/v1/tracks/search?limit=20&sort_method=popular&query=r%26b%3Flimit%3D9%20%E9%9B%A8&genre=R%26B%2FSoul");
+  CHECK(SongStreamUrl(L"0My1m") == L"https://api.audius.co/v1/tracks/0My1m/stream");
+
+  // The catalogue's answer.
+  auto t = [](const char* id, const char* title, const char* artist, int s, const char* more = "") {
+    return std::string("{\"id\":\"") + id + "\",\"title\":\"" + title + "\",\"user\":{\"name\":\"" + artist +
+           "\"},\"duration\":" + std::to_string(s) + more + "}";
+  };
+  const auto songs = ReadSongs("{\"data\":[" + t("a1", "  One\\n \\u202Etwo ", "Ann", 200) + "," + t("../x", "Bad id", "Ann", 200) + "," +
+                               t("a2", "Short", "Ann", 30) + "," + t("a3", "Paid", "Ann", 200, ",\"is_stream_gated\":true") + "," +
+                               t("a4", "Talk", "Ann", 200, ",\"genre\":\"Podcasts\"") + "," +
+                               t("a5", "Gone", "Ann", 200, ",\"is_available\":false") + ",5," + t("a6", "Fine", "Bo", 3725) + "]}");
+  CHECK(songs.size() == 2 && songs[0].title == L"One two" && songs[0].artist == L"Ann" && songs[1].id == L"a6");
+  CHECK(ReadSongs("not json").empty() && ReadSongs("{\"data\":null}").empty());
+  CHECK(SongLength(185) == L"3:05" && SongLength(3725) == L"1:02:05");
+
+  // The list: searches take turns, no repeats, two songs an artist at most.
+  auto s = [](const wchar_t* id, const wchar_t* artist) { return Song{id, id, artist, 100}; };
+  const auto mix = MixSongs({{s(L"1", L"A"), s(L"2", L"A"), s(L"3", L"A"), s(L"4", L"B")}, {s(L"1", L"A"), s(L"5", L"C")}, {}});
+  CHECK(mix.size() == 4 && mix[0].id == L"1" && mix[1].id == L"5" && mix[2].id == L"2" && mix[3].id == L"4");
+  std::vector<Song> many;
+  for (int i = 0; i < 30; ++i) many.push_back(s(std::to_wstring(i).c_str(), std::to_wstring(i).c_str()));
+  CHECK(MixSongs({many}).size() == kMaxSongs);
+
+  // Asking Claude: the wish is data, tools are off, and a cancelled search stops there.
+  const auto args = ClaudeArgs(SongSchema(), SongSystemPrompt());
+  const auto tools = std::find(args.begin(), args.end(), L"--tools");
+  CHECK(tools != args.end() && (tools + 1)->empty());
+  ClaudeCall call;
+  call.Cancel();
+  CHECK(FindSongs(L"anything", false, L"", call).songs.empty());
+}
+
 void TestUpdate() {
   // Versions
   CHECK(CompareVersions(L"v0.2.0", L"0.1.0") == 1);
@@ -1086,7 +1153,19 @@ void TestUpdate() {
                       r));  // no Pebble.exe
   std::wstring elsewhere = good;
   elsewhere.replace(elsewhere.find(L"https://github.com/ericwangAISavy"), 33, L"https://evil.example.com/x/yyyyyy");
-  CHECK(!ParseRelease(rel(L"", elsewhere), r));  // only from this repository's releases
+  CHECK(!ParseRelease(rel(L"", elsewhere), r));  // only from a GitHub release
+  // The account may be renamed: the repository is asked for by number, so its current name is fine.
+  std::wstring renamed = good;
+  renamed.replace(renamed.find(L"ericwangAISavy/Pebble"), 21, L"lunahaze-ai/Pebble");
+  CHECK(ParseRelease(rel(L"", renamed), r) && r.assetUrl.find(L"/lunahaze-ai/Pebble/releases/download/") != std::wstring::npos);
+  for (const wchar_t* bad : {L"https://github.com/lunahaze-ai/Pebble/raw/main/", L"https://github.com//Pebble/releases/download/",
+                             L"https://github.com/releases/download/", L"https://github.com.evil.com/a/b/releases/download/",
+                             L"http://github.com/a/b/releases/download/"}) {
+    std::wstring u = good;
+    const size_t at = u.find(L"https://github.com/");
+    u.replace(at, u.find(L"v0.3.1/Pebble.exe") - at, bad);
+    CHECK(!ParseRelease(rel(L"", u), r));
+  }
   std::wstring nodigest = good;
   nodigest.replace(nodigest.find(L"sha256:"), 7, L"md5:xx");
   CHECK(!ParseRelease(rel(L"", nodigest), r));  // no checksum, no update
@@ -1442,6 +1521,7 @@ int wmain(int argc, wchar_t** argv) {
   TestAmbient();
   TestAiSetup();
   TestUpdate();
+  TestSongs();
   TestPriorities();
   TestRepeat();
   std::printf("%d passed, %d failed\n", g_pass, g_fail);

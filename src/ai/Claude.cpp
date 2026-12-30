@@ -287,35 +287,44 @@ std::string AiRequest(const std::wstring& note, const std::vector<std::wstring>&
   return r;
 }
 
-AiResult ReadClaudeOutput(const std::string& stdoutUtf8, const LocalTime& now) {
-  if (stdoutUtf8.empty()) return Fail(AiError::Failed, L"no output");
+AiError ReadClaudeEnvelope(const std::string& stdoutUtf8, Json& result, std::wstring& detail) {
+  auto fail = [&](AiError e, std::wstring why) {
+    detail = std::move(why);
+    return e;
+  };
+  if (stdoutUtf8.empty()) return fail(AiError::Failed, L"no output");
   Json env;
   if (!ParseJson(Widen(stdoutUtf8), env) || env.type != Json::Type::Object)
-    return Fail(AiError::BadOutput, L"output is not JSON");
+    return fail(AiError::BadOutput, L"output is not JSON");
   const Json* isError = env.Get(L"is_error");
-  const Json* result = env.Get(L"result");
-  const std::wstring text = result && result->IsString() ? result->s : L"";
+  const Json* res = env.Get(L"result");
+  const std::wstring text = res && res->IsString() ? res->s : L"";
   if (isError && isError->type == Json::Type::Bool && isError->b) {
     std::wstring d = text.substr(0, 300);
     if (ContainsI(text, L"authenticat") || ContainsI(text, L"log in") || ContainsI(text, L"login") ||
         ContainsI(text, L"sign in"))
-      return Fail(AiError::SignedOut, d);
+      return fail(AiError::SignedOut, d);
     if (ContainsI(text, L"limit") || ContainsI(text, L"usage") || ContainsI(text, L"credit"))
-      return Fail(AiError::Limit, d);
-    return Fail(AiError::Failed, d.empty() ? L"Claude reported an error" : d);
+      return fail(AiError::Limit, d);
+    return fail(AiError::Failed, d.empty() ? L"Claude reported an error" : d);
   }
-  AiResult r;
   if (const Json* so = env.Get(L"structured_output"); so && so->type == Json::Type::Object) {
-    if (ReadItems(*so, now, r)) return r;
-    return Fail(AiError::BadOutput, L"structured output failed validation");
+    result = *so;
+    return AiError::None;
   }
   // Fallback: the answer as text, possibly inside a code fence.
-  std::wstring body = text;
-  const size_t a = body.find(L'{'), b = body.rfind(L'}');
-  if (a == std::wstring::npos || b == std::wstring::npos || b < a) return Fail(AiError::BadOutput, L"no result object");
-  Json inner;
-  if (!ParseJson(body.substr(a, b - a + 1), inner) || !ReadItems(inner, now, r))
-    return Fail(AiError::BadOutput, L"result failed validation");
+  const size_t a = text.find(L'{'), b = text.rfind(L'}');
+  if (a == std::wstring::npos || b == std::wstring::npos || b < a) return fail(AiError::BadOutput, L"no result object");
+  if (!ParseJson(text.substr(a, b - a + 1), result)) return fail(AiError::BadOutput, L"result failed validation");
+  return AiError::None;
+}
+
+AiResult ReadClaudeOutput(const std::string& stdoutUtf8, const LocalTime& now) {
+  Json result;
+  std::wstring detail;
+  if (const AiError e = ReadClaudeEnvelope(stdoutUtf8, result, detail); e != AiError::None) return Fail(e, detail);
+  AiResult r;
+  if (!ReadItems(result, now, r)) return Fail(AiError::BadOutput, L"result failed validation");
   return r;
 }
 
@@ -478,68 +487,48 @@ std::wstring FindClaudeAppCopy() {
 
 // ---------------------------------------------------------------- process
 
-std::shared_ptr<ParseJob> ParseJob::Start(HWND notify, UINT msg, int id, int64_t captureId, std::wstring note,
-                                          std::vector<std::wstring> categories, LocalTime now, AiRunOptions opt) {
-  auto job = std::make_shared<ParseJob>();
-  std::thread([job, notify, msg, id, captureId, note = std::move(note), categories = std::move(categories), now,
-               opt = std::move(opt)]() {
-    auto* r = new AiResult(job->Run(note, categories, now, opt));
-    r->id = id;
-    r->captureId = captureId;
-    if (!PostMessageW(notify, msg, kParsed, reinterpret_cast<LPARAM>(r))) delete r;
-  }).detach();
-  return job;
+std::vector<std::wstring> ClaudeArgs(const std::string& schema, const std::string& systemPrompt) {
+  return {L"-p",
+          L"--output-format", L"json",
+          L"--json-schema", Widen(schema),
+          L"--system-prompt", Widen(systemPrompt),
+          L"--tools", L"",
+          L"--no-session-persistence",
+          L"--safe-mode",
+          L"--strict-mcp-config",
+          L"--disable-slash-commands",
+          L"--permission-prompts", L"none",
+          L"--effort", L"low"};
 }
 
-AiResult ParseJob::RunSync(const std::wstring& note, const std::vector<std::wstring>& categories, const LocalTime& now,
-                           const AiRunOptions& opt) {
-  ParseJob job;
-  return job.Run(note, categories, now, opt);
-}
-
-void ParseJob::Cancel() {
+void ClaudeCall::Cancel() {
   std::lock_guard<std::mutex> lock(mu_);
   cancelled_ = true;
   if (job_) TerminateJobObject(job_, 1);
 }
 
-ParseJob::~ParseJob() {
+ClaudeCall::~ClaudeCall() {
   if (job_) CloseHandle(job_);
 }
 
-AiResult ParseJob::Run(const std::wstring& note, const std::vector<std::wstring>& categories, const LocalTime& now,
-                       const AiRunOptions& opt) {
+bool ClaudeCall::Run(const std::wstring& exe, const std::vector<std::wstring>& args, const std::string& input,
+                     int timeoutMs, std::string& out, AiError& error, std::wstring& detail, DWORD* exitCode) {
   const ULONGLONG start = GetTickCount64();
-  auto done = [&](AiResult r) {
-    r.ms = static_cast<int>(GetTickCount64() - start);
-    return r;
+  auto fail = [&](AiError e, const wchar_t* why) {
+    error = e;
+    detail = why;
+    return false;
   };
-  if (opt.exe.empty()) return done(Fail(AiError::NotInstalled, L"claude.exe not found"));
-  if (note.size() > kMaxNote) return done(Fail(AiError::Failed, L"note too long to sort"));
-
-  std::vector<std::wstring> args = opt.extraArgs;
-  if (args.empty())
-    args = {L"-p",
-            L"--output-format", L"json",
-            L"--json-schema", Widen(AiSchema()),
-            L"--system-prompt", Widen(AiSystemPrompt()),
-            L"--tools", L"",
-            L"--no-session-persistence",
-            L"--safe-mode",
-            L"--strict-mcp-config",
-            L"--disable-slash-commands",
-            L"--permission-prompts", L"none",
-            L"--effort", L"low"};
-  std::wstring cmd = QuoteArg(opt.exe);
+  std::wstring cmd = QuoteArg(exe);
   for (auto& a : args) cmd += L" " + QuoteArg(a);
 
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
   HANDLE inR = nullptr, inW = nullptr, outR = nullptr, outW = nullptr;
-  if (!CreatePipe(&inR, &inW, &sa, 0)) return done(Fail(AiError::Failed, L"pipe"));
+  if (!CreatePipe(&inR, &inW, &sa, 0)) return fail(AiError::Failed, L"pipe");
   if (!CreatePipe(&outR, &outW, &sa, 0)) {
     CloseHandle(inR);
     CloseHandle(inW);
-    return done(Fail(AiError::Failed, L"pipe"));
+    return fail(AiError::Failed, L"pipe");
   }
   SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0);
   SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
@@ -559,7 +548,7 @@ AiResult ParseJob::Run(const std::wstring& note, const std::vector<std::wstring>
     li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     SetInformationJobObject(jobObj, JobObjectExtendedLimitInformation, &li, sizeof(li));
   }
-  const BOOL ok = CreateProcessW(opt.exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+  const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
                                  CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                                  envBlock.size() > 1 ? envBlock.data() : nullptr,
                                  dir.empty() ? nullptr : dir.c_str(), &si, &pi);
@@ -570,7 +559,7 @@ AiResult ParseJob::Run(const std::wstring& note, const std::vector<std::wstring>
     CloseHandle(inW);
     CloseHandle(outR);
     if (jobObj) CloseHandle(jobObj);
-    return done(Fail(AiError::NotInstalled, L"couldn't start claude.exe"));
+    return fail(AiError::NotInstalled, L"couldn't start claude.exe");
   }
   {
     std::lock_guard<std::mutex> lock(mu_);
@@ -581,12 +570,11 @@ AiResult ParseJob::Run(const std::wstring& note, const std::vector<std::wstring>
   ResumeThread(pi.hThread);
   CloseHandle(pi.hThread);
 
-  const std::string req = AiRequest(note, categories, now);
   DWORD wrote = 0;
-  WriteFile(inW, req.data(), static_cast<DWORD>(req.size()), &wrote, nullptr);
+  WriteFile(inW, input.data(), static_cast<DWORD>(input.size()), &wrote, nullptr);
   CloseHandle(inW);
 
-  std::string out;
+  out.clear();
   bool timedOut = false, tooBig = false;
   char buf[4096];
   for (;;) {
@@ -604,7 +592,7 @@ AiResult ParseJob::Run(const std::wstring& note, const std::vector<std::wstring>
     }
     if (!peek) break;  // writer closed: process finished writing
     if (cancelled_) break;
-    if (GetTickCount64() - start > static_cast<ULONGLONG>(opt.timeoutMs)) {
+    if (GetTickCount64() - start > static_cast<ULONGLONG>(timeoutMs)) {
       timedOut = true;
       break;
     }
@@ -616,14 +604,54 @@ AiResult ParseJob::Run(const std::wstring& note, const std::vector<std::wstring>
     else TerminateProcess(pi.hProcess, 1);
   }
   WaitForSingleObject(pi.hProcess, 5000);
-  DWORD code = 0;
-  GetExitCodeProcess(pi.hProcess, &code);
+  if (exitCode) GetExitCodeProcess(pi.hProcess, exitCode);
   CloseHandle(pi.hProcess);
   CloseHandle(outR);
 
-  if (cancelled_) return done(Fail(AiError::Cancelled, L"cancelled"));
-  if (timedOut) return done(Fail(AiError::Timeout, L"no answer in time"));
-  if (tooBig) return done(Fail(AiError::BadOutput, L"output too large"));
+  if (cancelled_) return fail(AiError::Cancelled, L"cancelled");
+  if (timedOut) return fail(AiError::Timeout, L"no answer in time");
+  if (tooBig) return fail(AiError::BadOutput, L"output too large");
+  return true;
+}
+
+std::shared_ptr<ParseJob> ParseJob::Start(HWND notify, UINT msg, int id, int64_t captureId, std::wstring note,
+                                          std::vector<std::wstring> categories, LocalTime now, AiRunOptions opt) {
+  auto job = std::make_shared<ParseJob>();
+  std::thread([job, notify, msg, id, captureId, note = std::move(note), categories = std::move(categories), now,
+               opt = std::move(opt)]() {
+    auto* r = new AiResult(job->Run(note, categories, now, opt));
+    r->id = id;
+    r->captureId = captureId;
+    if (!PostMessageW(notify, msg, kParsed, reinterpret_cast<LPARAM>(r))) delete r;
+  }).detach();
+  return job;
+}
+
+AiResult ParseJob::RunSync(const std::wstring& note, const std::vector<std::wstring>& categories, const LocalTime& now,
+                           const AiRunOptions& opt) {
+  ParseJob job;
+  return job.Run(note, categories, now, opt);
+}
+
+void ParseJob::Cancel() { call_.Cancel(); }
+
+AiResult ParseJob::Run(const std::wstring& note, const std::vector<std::wstring>& categories, const LocalTime& now,
+                       const AiRunOptions& opt) {
+  const ULONGLONG start = GetTickCount64();
+  auto done = [&](AiResult r) {
+    r.ms = static_cast<int>(GetTickCount64() - start);
+    return r;
+  };
+  if (opt.exe.empty()) return done(Fail(AiError::NotInstalled, L"claude.exe not found"));
+  if (note.size() > kMaxNote) return done(Fail(AiError::Failed, L"note too long to sort"));
+
+  std::string out;
+  AiError error = AiError::None;
+  std::wstring detail;
+  DWORD code = 0;
+  if (!call_.Run(opt.exe, opt.extraArgs.empty() ? ClaudeArgs(AiSchema(), AiSystemPrompt()) : opt.extraArgs,
+                 AiRequest(note, categories, now), opt.timeoutMs, out, error, detail, &code))
+    return done(Fail(error, detail));
   AiResult r = ReadClaudeOutput(out, now);
   if (r.error == AiError::None) KeepStated(r.items, note);
   if (r.error == AiError::None && !Grounded(r.items, note)) {

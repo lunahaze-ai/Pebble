@@ -130,6 +130,40 @@ int RunCheckUpdate(const std::wstring& outDir) {
   return 0;
 }
 
+// --music=<words>: what the music search finds, then plays the first song silently for a few seconds.
+// Asks Claude only when --claude=<exe> is given. Written to music.txt.
+int RunMusic(const std::wstring& prompt, const std::wstring& claudeExe, const std::wstring& outDir) {
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  std::wstring report;
+  ClaudeCall call;
+  const ULONGLONG t0 = GetTickCount64();
+  const SongResult r = FindSongs(prompt, !claudeExe.empty(), claudeExe, call);
+  report += L"ms=" + std::to_wstring(GetTickCount64() - t0) + L" ai=" + (r.usedAi ? L"yes" : L"no") + L" aiError=" +
+            std::to_wstring(static_cast<int>(r.aiError)) + L" offline=" + (r.offline ? L"yes" : L"no") + L"\n";
+  for (auto& q : r.queries) report += L"search=" + q.words + L" | " + q.genre + L" | " + q.mood + L"\n";
+  for (auto& s : r.songs) report += L"song=" + s.title + L" | " + s.artist + L" | " + SongLength(s.seconds) + L"\n";
+  if (!r.songs.empty()) {
+    HWND w = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    Player p;
+    p.SetTarget(w, WM_APP + 1);
+    p.SetVolume(0);
+    const ULONGLONG t1 = GetTickCount64();
+    p.Play(SongStreamUrl(r.songs[0].id));
+    MSG m;
+    while (GetTickCount64() - t1 < 8000) {
+      while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+        if (m.message == WM_APP + 1)
+          report += L"event=" + std::to_wstring(m.wParam) + L" at " + std::to_wstring(GetTickCount64() - t1) + L" ms\n";
+        DispatchMessageW(&m);
+      }
+      Sleep(20);
+    }
+    report += L"position=" + std::to_wstring(p.Position()) + L"\n";
+  }
+  WriteReport((outDir.empty() ? std::wstring(L".") : outDir) + L"\\music.txt", report);
+  return 0;
+}
+
 int RunParse(const std::wstring& note, const std::wstring& claudeExe, const std::wstring& outDir) {
   const SystemClock clock;
   const LocalTime now = clock.Now();
@@ -185,7 +219,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   Options opt;
   bool voiceCheck = false, checkAi = false, checkUpdate = false;
   DWORD afterUpdate = 0;  // the copy that just installed an update: wait for it to exit first
-  std::wstring transcribe, parse;
+  std::wstring transcribe, parse, music;
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   for (int i = 1; i < argc; ++i) {
@@ -206,6 +240,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     else if (a == L"--check-ai") checkAi = true;
     else if (a == L"--check-update") checkUpdate = true;
     else if (!Value(a, L"--transcribe=").empty()) transcribe = Value(a, L"--transcribe=");
+    else if (!Value(a, L"--music=").empty()) music = Value(a, L"--music=");
     else if (!Value(a, L"--parse=").empty()) parse = Value(a, L"--parse=");
     else if (!Value(a, L"--claude=").empty()) opt.claudeExe = Value(a, L"--claude=");
     else if (!Value(a, L"--after-update=").empty()) afterUpdate = static_cast<DWORD>(_wtoi(Value(a, L"--after-update=").c_str()));
@@ -214,6 +249,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (voiceCheck) return RunVoiceCheck(opt.outDir);
   if (!transcribe.empty()) return RunTranscribe(transcribe, opt.outDir);
   if (!parse.empty()) return RunParse(parse, opt.claudeExe, opt.outDir);
+  if (!music.empty()) return RunMusic(music, opt.claudeExe, opt.outDir);
   if (checkAi) return RunCheckAi(opt.outDir);
   if (checkUpdate) return RunCheckUpdate(opt.outDir);
   if (opt.selfTest && opt.outDir.empty()) opt.outDir = L"selftest";

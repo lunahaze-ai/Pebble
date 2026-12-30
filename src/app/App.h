@@ -17,6 +17,7 @@
 #include "../ui/Views.h"
 #include "../ai/Claude.h"
 #include "../voice/Deepgram.h"
+#include "MusicWindow.h"
 #include "Settings.h"
 #include "TaskEditor.h"
 #include "Update.h"
@@ -93,6 +94,7 @@ class App {
   void SendAudio();
   void VoiceFail(const std::wstring& label, bool canRetry, bool needsKey = false);
   void OpenSettings(int page = -1);
+  void ToggleMusic();  // the music popover, beside the list
   // The orb's identity follows the engine Pebble will actually use next. Sources, all event-driven:
   // the last known value at start, a status check after start (and again when the list is opened, if
   // the last answer is over 10 minutes old: Claude Code may have been installed or signed in since),
@@ -101,10 +103,11 @@ class App {
   void CheckEngineSoon();
   // Self-update (Update.h): checks GitHub a minute after start and every 6 hours, stages a verified
   // newer exe in place, then restarts into it once Pebble has been left alone for a while.
-  void CheckForUpdate();
+  void CheckForUpdate(bool asked = false);  // asked: "Check for updates" in Settings, whatever the switch says
   void OnUpdateOutcome(const UpdateOutcome& o);
   bool IdleForRestart() const;
   void RestartIntoUpdate();
+  void RestartNow();  // "Restart to update"
   void SetAutoUpdate(bool on);
   void OnEngineStatus(const EngineStatus& claude);
   void OnVoiceMessage(WPARAM wp, LPARAM lp);
@@ -188,6 +191,7 @@ class App {
   int sttId_ = 0;                        // drops late or cancelled results
   SettingsWindow settings_;
   TaskEditor editor_;
+  MusicWindow music_;
   int lastRowClick_ = 0;           // a second click on the same row soon after opens its details
   ULONGLONG lastRowClickAt_ = 0;
   struct QueuedCapture {
@@ -205,6 +209,7 @@ class App {
   bool engineChecking_ = false;
   bool autoUpdate_ = true;
   bool updateChecking_ = false;
+  bool updateAsked_ = false;  // you are waiting for the answer in Settings
   std::wstring updateReady_;  // the version now in place, waiting for a restart
   bool aiSetupFlash_ = false;  // the message on show is a setup problem: clicking it opens AI settings
   // The last hand edit, for Undo: the tasks as they were (deleted: put back).

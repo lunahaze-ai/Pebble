@@ -21,7 +21,10 @@ D2D1_COLOR_F Col(uint32_t c, float a = 1.f) {
   return D2D1::ColorF(((c >> 16) & 0xFF) / 255.f, ((c >> 8) & 0xFF) / 255.f, (c & 0xFF) / 255.f, a);
 }
 
-// One DC render target for the UI thread, bound to whatever is being drawn.
+COLORREF Rgb(uint32_t c) { return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
+
+}  // namespace
+
 ID2D1DCRenderTarget* Target(HDC dc, const RECT& rc) {
   static ComPtr<ID2D1Factory> factory;
   static ComPtr<ID2D1DCRenderTarget> rt;
@@ -34,10 +37,6 @@ ID2D1DCRenderTarget* Target(HDC dc, const RECT& rc) {
   if (FAILED(rt->BindDC(dc, &rc))) return nullptr;
   return rt.Get();
 }
-
-COLORREF Rgb(uint32_t c) { return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
-
-}  // namespace
 
 void EnableDarkMenus() {
   // uxtheme's SetPreferredAppMode (ordinal 135) and FlushMenuThemes (136): not in the SDK headers, but
@@ -102,6 +101,42 @@ void DrawButton(const DRAWITEMSTRUCT* d, Button kind, HFONT font, uint32_t bg, U
   if (pressed) OffsetRect(&tr, 0, 1);
   DrawTextW(d->hDC, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   SelectObject(d->hDC, of);
+}
+
+// A slider in Pebble's colours: a thin track filled in cyan up to a round thumb.
+LRESULT DrawSlider(NMCUSTOMDRAW* cd, uint32_t bg, UINT dpi) {
+  if (cd->dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
+  const HWND slider = cd->hdr.hwndFrom;
+  RECT rc;
+  GetClientRect(slider, &rc);
+  RECT ch{}, th{};
+  SendMessageW(slider, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&ch));
+  SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&th));
+  ID2D1DCRenderTarget* rt = Target(cd->hdc, rc);
+  if (!rt) return CDRF_DODEFAULT;
+  rt->BeginDraw();
+  const bool enabled = IsWindowEnabled(slider);
+  const bool focus = GetFocus() == slider;
+  ComPtr<ID2D1SolidColorBrush> b;
+  rt->CreateSolidColorBrush(Col(bg), &b);
+  rt->Clear(Col(bg));
+  const float cy = (rc.top + rc.bottom) / 2.f, left = static_cast<float>(ch.left + 2), right = static_cast<float>(ch.right - 2);
+  const float tx = enabled ? (th.left + th.right) / 2.f : right;
+  const float h = static_cast<float>(Px(4, dpi)), r = static_cast<float>(Px(9, dpi));
+  b->SetColor(Col(theme::base::CardEdge));
+  rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, cy - h / 2, right, cy + h / 2), h / 2, h / 2), b.Get());
+  b->SetColor(Col(enabled ? theme::base::Cyan : theme::TextTertiary));
+  rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, cy - h / 2, tx, cy + h / 2), h / 2, h / 2), b.Get());
+  if (focus) {
+    b->SetColor(Col(theme::Accent, 0.9f));
+    rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(tx, cy), r + Px(3, dpi), r + Px(3, dpi)), b.Get(), static_cast<float>(Px(1.5f, dpi)));
+  }
+  b->SetColor(Col(enabled ? theme::TextPrimary : theme::TextSecondary));
+  rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tx, cy), r, r), b.Get());
+  b->SetColor(Col(enabled ? theme::CyanDeep : theme::base::CardEdge));
+  rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tx, cy), r * 0.38f, r * 0.38f), b.Get());
+  rt->EndDraw();
+  return CDRF_SKIPDEFAULT;
 }
 
 RECT FieldInset(RECT f, UINT dpi) {

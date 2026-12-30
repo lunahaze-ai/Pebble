@@ -307,7 +307,113 @@ int SelfTest::RunShots() {
       RECT area{sr.left - 12, sr.top - 12, sr.right + 12, sr.bottom + 12};
       Capture(names[pg], &area, 200);
     }
+    // "Check for updates": the answers it can give, without touching GitHub.
+    using U = SettingsWindow::Update;
+    a_.settings_.ShowPage(SettingsWindow::kGeneral);
+    auto press = [&] {
+      SendMessageW(a_.settings_.hwnd(), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(a_.settings_.updateButton()), BN_CLICKED),
+                   reinterpret_cast<LPARAM>(a_.settings_.updateButton()));
+    };
+    press();
+    Check(a_.settings_.updateState() == U::Preview, "in the preview the update button says it doesn't update");
+    auto answer = [&](UpdateResult r) {
+      a_.settings_.SetUpdate(U::Checking);
+      a_.updateAsked_ = true;
+      a_.OnUpdateOutcome({r, L"", L""});
+      return a_.settings_.updateState();
+    };
+    Check(answer(UpdateResult::Offline) == U::Offline && answer(UpdateResult::BadDownload) == U::Failed &&
+              answer(UpdateResult::UpToDate) == U::Latest && IsWindowEnabled(a_.settings_.updateButton()),
+          "each result gets its own answer, and the button works again");
+    a_.OnUpdateOutcome({UpdateResult::Offline, L"", L""});
+    Check(a_.settings_.updateState() == U::Latest, "a background check that fails says nothing");
+    const std::pair<U, const wchar_t*> shots[] = {
+        {U::Latest, L"p17-update-latest"}, {U::Checking, L"p18-update-checking"}, {U::Ready, L"p19-update-ready"},
+        {U::Offline, L"p20-update-offline"}};
+    for (auto& [state, name] : shots) {
+      a_.settings_.SetUpdate(state, L"0.5.0");
+      Pump(200);
+      RECT sr{};
+      GetWindowRect(a_.settings_.hwnd(), &sr);
+      RECT area{sr.left, sr.bottom - (sr.bottom - sr.top) * 2 / 5, sr.right, sr.bottom};
+      Capture(name, &area, 100);
+    }
+    a_.updateReady_ = L"0.5.0";
+    a_.ui_.edit.text = L"half a thought";
+    press();  // still "offline": asks again, and one is ready
+    a_.RestartNow();
+    Check(a_.settings_.updateState() == U::Busy && a_.hwnd_, "restarting waits while a task is half typed");
+    a_.ui_.edit.Clear();
+    a_.updateReady_.clear();
     if (a_.settings_.hwnd()) DestroyWindow(a_.settings_.hwnd());
+  }
+  // Music: the popover in each state. No network and no sound here.
+  {
+    a_.Expand();
+    Pump(700);
+    Check(Find(Act::Music) != nullptr, "the list's header has the music note");
+    a_.Activate(Act::Music, 0, false);
+    MusicWindow& mw = a_.music_;
+    Check(mw.Visible(), "the note opens the music popover");
+    Check(mw.Private(), "it opens left out of screenshots and screen sharing");
+    a_.Activate(Act::Music, 0, false);
+    mw.SetPrivate(false);
+    a_.Activate(Act::Music, 0, false);
+    Check(mw.Visible() && mw.Private(), "...every time it opens");
+    mw.SetPrivate(false);  // only for the pictures below
+    auto shot = [&](const wchar_t* name) {
+      Pump(300);
+      RECT r{};
+      GetWindowRect(mw.hwnd(), &r);
+      RECT area{std::min<LONG>(r.left, a_.visual_.l) - 12, std::min<LONG>(r.top, a_.visual_.t) - 12,
+                std::max<LONG>(r.right, a_.visual_.r) + 12, std::max<LONG>(r.bottom, a_.visual_.t + (r.bottom - r.top)) + 12};
+      Capture(name, &area, 100);
+    };
+    shot(L"p30-music-start");
+    mw.Search(L"calm piano for writing");
+    shot(L"p31-music-finding");
+    SongResult r;
+    r.songs = {{L"a", L"Snow", L"Byte", 120}, {L"b", L"Clair de Lune, Debussy", L"Pian Oclassi", 332},
+               {L"c", L"Rain Sounds - Beautiful Piano Music, Background Music for Sleep and Study", L"nasterblue", 2616},
+               {L"d", L"Soft Focus", L"Chinenual", 141}, {L"e", L"1 Hour Relaxing Piano", L"Piano", 3600},
+               {L"f", L"\u96E8\u306E\u65E5 (Rainy Day)", L"\u4E2D\u6751", 208}, {L"g", L"Coffee Cat", L"decker", 248}};
+    mw.ShowSongs(r);
+    shot(L"p32-music-list");
+    mw.PlayAt(2);
+    Check(mw.Playing() && mw.current().id == L"c", "picking a song plays it");
+    SetWindowTextW(mw.field(), L"slow piano, rainy night");
+    SendMessageW(mw.list(), WM_MOUSEMOVE, 0, MAKELPARAM(40, 40));  // points at the second song
+    shot(L"p33-music-playing");
+    RECT goAt{}, box{};
+    const HWND go = GetDlgItem(mw.hwnd(), 314);
+    GetWindowRect(go, &goAt);
+    GetWindowRect(mw.hwnd(), &box);
+    Check(IsWindowVisible(go) && goAt.left > (box.left + box.right) / 2, "typing something new brings up the arrow, at the end of the line");
+    Check(box.right - box.left < a_.visual_.W() * 4 / 5 && box.right <= a_.visual_.l + a_.visual_.W() / 5,
+          "the music popover is smaller than the list and doesn't cover it");
+    wchar_t title[64] = L"";
+    GetWindowTextW(mw.hwnd(), title, 64);
+    Check(std::wstring(title) == L"Pebble" && (GetWindowLongW(mw.hwnd(), GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
+              !(GetWindowLongW(mw.hwnd(), GWL_EXSTYLE) & WS_EX_APPWINDOW),
+          "the popover never names the song to Windows, and has no taskbar button");
+    mw.PlayAt(2);
+    Check(!mw.Playing() && mw.HasSong(), "picking it again pauses");
+    mw.TogglePlay();
+    mw.Next();
+    Check(mw.Playing() && mw.current().id == L"d", "next song");
+    for (int i = 0; i < 4; ++i) mw.Next();
+    Check(mw.current().id == L"a", "after the last song comes the first");
+    SongResult none;
+    none.offline = true;
+    mw.ShowSongs(none);
+    Check(mw.songs().size() == 7 && mw.Playing(), "a failed search keeps the songs and the music");
+    shot(L"p34-music-offline");
+    r.songs = {{L"x", L"Mornings", L"Kudasai", 151}, {L"y", L"Harbor Lights", L"Lena", 204}};
+    mw.ShowSongs(r);
+    shot(L"p35-music-other-list");
+    a_.Collapse(false);
+    Check(!mw.Visible() && mw.Playing(), "closing the list closes the popover, not the music");
+    mw.TogglePlay();
   }
   fprintf(log_, "\n%d passed, %d failed\n", passes_, fails_);
   fclose(log_);
@@ -1168,7 +1274,7 @@ int SelfTest::Run() {
     SendMessageW(sw, WM_COMMAND, MAKEWPARAM(106, BN_CLICKED), reinterpret_cast<LPARAM>(a_.settings_.ambientSwitch()));
     Check(a_.ambientOn_, "...and back on");
     SendMessageW(sw, WM_COMMAND, MAKEWPARAM(108, BN_CLICKED), reinterpret_cast<LPARAM>(a_.settings_.updateSwitch()));
-    Check(!a_.autoUpdate_ && !a_.settings_.autoUpdate, "Keep Pebble up to date turns off from Settings");
+    Check(!a_.autoUpdate_ && !a_.settings_.autoUpdate, "Update automatically turns off from Settings");
     SendMessageW(sw, WM_COMMAND, MAKEWPARAM(108, BN_CLICKED), reinterpret_cast<LPARAM>(a_.settings_.updateSwitch()));
     Check(a_.autoUpdate_, "...and back on");
     a_.settings_.ShowPage(SettingsWindow::kVoice);

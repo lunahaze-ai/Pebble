@@ -20,6 +20,7 @@ enum class Act {
   GroupBy,   // view menu: group the list by priority (arg 0) or by list (arg 1)
   RowMore,   // a row's "..." button: the task menu (priority, deadline, urgency, list, edit, delete)
   RowDue,    // a row's deadline chip: the deadline choices
+  Music,       // the small note in the header: opens the music popover
   RowPriority  // a row's priority icon: the priority choices
 };
 

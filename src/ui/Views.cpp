@@ -1060,8 +1060,16 @@ void DrawPanel(ViewCtx& c, D2D1_SIZE_F size) {
     AddHit(c, hr, Act::ViewMenu, 0, true, std::wstring(L"View: ") + name);
     const std::wstring left = L.left ? std::to_wstring(L.left) + L" left" : L"All done";
     const auto ls = c.m.Swap(MKey("view.left", tabBits), left);
-    if (ls.prev) g.Text(*ls.prev, Font::Small, R(W / 2, 6, W - 20, 42), TextSecondary, ls.out(), DWRITE_TEXT_ALIGNMENT_TRAILING);
-    g.Text(left, Font::Small, R(W / 2, 6, W - 20, 42), TextSecondary, ls.in(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    if (ls.prev) g.Text(*ls.prev, Font::Small, R(W / 2, 6, W - 48, 42), TextSecondary, ls.out(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    g.Text(left, Font::Small, R(W / 2, 6, W - 48, 42), TextSecondary, ls.in(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    // Music: one quiet note at the end of the header. It never says whether something is playing: the list
+    // can be seen in screenshots and shared screens, and the music is only for you.
+    const D2D1_RECT_F mr = R(W - 43, 8, W - 11, 40);
+    const float mh = c.m.Fade(MKey("hov.music"), Hovered(c, Act::Music), motion::Hover);
+    if (mh > 0.01f) g.FillRR(mr, 9, White, 0.06f * mh);
+    IconNote(g, W - 27, 24, 17, TextSecondary, 0.7f + 0.3f * mh);
+    if (Focused(c, Act::Music)) FocusRing(c, mr, 9);
+    AddHit(c, mr, Act::Music, 0, true, L"Music");
   }
 
   // Scrolling list. Rows glide to their slots; new rows unfold; a ticked row shows its check, then folds away.

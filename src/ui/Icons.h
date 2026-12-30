@@ -23,6 +23,8 @@ void IconMinus(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a = 1.f,
 void IconPlus(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a = 1.f, float w = 1.6f);
 void IconCheck(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a = 1.f, float w = 1.8f);
 void IconChevron(Gfx& g, float cx, float cy, float s, bool down, uint32_t rgb, float a = 1.f, float w = 1.5f);
+// A single music note.
+void IconNote(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a = 1.f, float w = 1.5f);
 void IconX(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a = 1.f, float w = 1.6f);
 // Two arrows chasing each other: comes back on its own.
 void IconRepeat(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a, float w);

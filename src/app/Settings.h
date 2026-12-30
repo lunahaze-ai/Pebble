@@ -21,6 +21,9 @@ class SettingsWindow {
   enum Page { kGeneral = 0, kVoice = 1, kAi = 2 };
   void Show(HWND owner, HICON icon, int page = -1);  // creates or brings forward; -1 keeps the current page
   void Close();
+  // What "Check for updates" says: where things stand with new versions.
+  enum class Update { Idle, Checking, Latest, Ready, Offline, Failed, Busy, Preview };
+  void SetUpdate(Update state, const std::wstring& version = L"");  // version: the one that is ready
   HWND hwnd() const { return hwnd_; }
   bool skipCheck = false;  // self-test: store without asking Deepgram
 
@@ -34,6 +37,7 @@ class SettingsWindow {
   std::function<bool(bool on)> onStartup;                // returns the state that took effect
   std::function<void(bool on)> onAmbient;
   std::function<void(bool on)> onAutoUpdate;
+  std::function<void()> onUpdateCheck, onUpdateRestart;  // the button: check now, or restart into the new version
   std::function<void(const EngineStatus& claude)> onAiStatus;  // each finished AI check
 
   // For the self-test.
@@ -44,6 +48,8 @@ class SettingsWindow {
   HWND startupSwitch() const { return switch_; }
   HWND ambientSwitch() const { return ambSwitch_; }
   HWND updateSwitch() const { return updSwitch_; }
+  HWND updateButton() const { return updButton_; }
+  Update updateState() const { return update_; }
   std::wstring StatusText() const { return status_; }
   int page() const { return page_; }
   void ShowPage(int page);
@@ -70,7 +76,6 @@ class SettingsWindow {
   void ShowAi();
   void SignIn();
   void DrawTab(const DRAWITEMSTRUCT* d, int index);
-  LRESULT DrawSlider(NMCUSTOMDRAW* cd);
   void DrawSwitch(const DRAWITEMSTRUCT* d, bool on);
   ID2D1DCRenderTarget* BeginD2D(HDC dc, const RECT& rc);
   int Px(float dip) const;
@@ -81,7 +86,9 @@ class SettingsWindow {
   HWND appearance_ = nullptr, opacityLabel_ = nullptr, opacityValue_ = nullptr, slider_ = nullptr,
        opacityNote_ = nullptr, startupTitle_ = nullptr, startupLabel_ = nullptr, switch_ = nullptr,
        ambLabel_ = nullptr, ambNote_ = nullptr, ambSwitch_ = nullptr, updLabel_ = nullptr, updNote_ = nullptr,
-       updSwitch_ = nullptr;
+       updSwitch_ = nullptr, updTitle_ = nullptr, updStatus_ = nullptr, updButton_ = nullptr;
+  Update update_ = Update::Idle;
+  std::wstring updateVersion_;
   HWND tabs_[3] = {};
   HWND aiTitle_ = nullptr, aiDesc_ = nullptr, aiStatus_ = nullptr, aiDetail_ = nullptr, aiCheck_ = nullptr,
        aiSignIn_ = nullptr, aiLink_ = nullptr, codexTitle_ = nullptr, codexStatus_ = nullptr;

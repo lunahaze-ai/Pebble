@@ -27,6 +27,6 @@ try {
   git tag -a $tag -m "Pebble $version"
   git push origin HEAD $tag
   $notes = if ($NotesFile) { @('--notes-file', $NotesFile) } else { @('--generate-notes') }
-  gh release create $tag build\release\Pebble.exe --repo ericwangAISavy/Pebble --title "Pebble $version" @notes
+  gh release create $tag build\release\Pebble.exe --repo lunahaze-ai/Pebble --title "Pebble $version" @notes
   Write-Host "Released $tag. Installed copies pick it up within about 6 hours (or a minute after they start)."
 } finally { Pop-Location }

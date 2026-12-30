@@ -2,9 +2,12 @@
 // The pieces Pebble's own windows (Task details, Settings) share, so they read like the list does:
 // rounded buttons in three weights, rounded text fields that light up when typed in, and dark menus.
 #include <windows.h>
+#include <commctrl.h>
 
 #include <cstdint>
 #include <initializer_list>
+
+struct ID2D1DCRenderTarget;
 
 namespace pebble::darkui {
 
@@ -19,6 +22,11 @@ enum class Button {
 // Draws an owner-drawn BUTTON (BS_OWNERDRAW) in Pebble's style. bg: the window's background colour.
 // dpi: the window's DPI.
 void DrawButton(const DRAWITEMSTRUCT* d, Button kind, HFONT font, uint32_t bg, UINT dpi);
+
+// A trackbar's NM_CUSTOMDRAW: a thin track filled in cyan up to a round thumb.
+LRESULT DrawSlider(NMCUSTOMDRAW* cd, uint32_t bg, UINT dpi);
+// The one DC render target for the UI thread, bound to rc of dc (one pixel is one unit). Null on failure.
+ID2D1DCRenderTarget* Target(HDC dc, const RECT& rc);
 
 // Text fields: an EDIT without a border sits inside a rounded frame the parent paints. The EDIT is
 // placed inset in the frame by FieldInset; PaintFields draws every frame (the focused one in the

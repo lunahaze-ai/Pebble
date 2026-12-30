@@ -9,7 +9,9 @@
 
 namespace pebble {
 
-constexpr wchar_t kUpdateRepo[] = L"ericwangAISavy/Pebble";
+// The repository by GitHub's permanent number, not its name: the number survives a renamed account or
+// repository, and nobody can take it over by registering a name that was given up. (Now lunahaze-ai/Pebble.)
+constexpr wchar_t kUpdateRepoId[] = L"1504822173";
 constexpr wchar_t kUpdateAsset[] = L"Pebble.exe";
 
 // -1, 0 or 1 as a < b, a == b, a > b. Accepts "v1.2.3" or "1.2.3"; missing parts count as 0.
@@ -22,7 +24,7 @@ struct ReleaseInfo {
   std::string sha256;     // lowercase hex, from GitHub's asset digest
 };
 // Reads GitHub's "latest release" response. False unless it names a published release with a
-// Pebble.exe asset served from GitHub over https, with its size and SHA-256 digest.
+// Pebble.exe asset served from a GitHub release over https, with its size and SHA-256 digest.
 bool ParseRelease(const std::wstring& json, ReleaseInfo& out);
 
 std::string Sha256Hex(const std::vector<uint8_t>& data);

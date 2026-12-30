@@ -5,6 +5,7 @@
 #include "Update.h"
 #include "Version.h"
 
+#include <utility>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <imm.h>
@@ -44,7 +45,7 @@ constexpr UINT kAmbientEveryMs = 2500;  // the background is re-read this often 
 constexpr double kIdleDelayMs = 1500;  // Pebble settles to its idle opacity this long after use
 
 enum MenuId : UINT {
-  IDM_TOGGLE = 100, IDM_OPEN, IDM_CAPTURE, IDM_PIN, IDM_RESET, IDM_ADVANCE, IDM_REWIND, IDM_VOICEFAIL, IDM_QUIT, IDM_SETTINGS, IDM_UNDO,
+  IDM_TOGGLE = 100, IDM_OPEN, IDM_CAPTURE, IDM_PIN, IDM_RESET, IDM_ADVANCE, IDM_REWIND, IDM_VOICEFAIL, IDM_QUIT, IDM_SETTINGS, IDM_UNDO, IDM_MUSIC,
   IDM_TUCK
 };
 
@@ -152,6 +153,7 @@ int App::Run(const Options& opt) {
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
     if (settings_.hwnd() && IsDialogMessageW(settings_.hwnd(), &msg)) continue;  // Tab, Enter, Esc
     if (editor_.hwnd() && IsDialogMessageW(editor_.hwnd(), &msg)) continue;
+    if (music_.Visible() && IsDialogMessageW(music_.hwnd(), &msg)) continue;
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
@@ -362,6 +364,7 @@ void App::ScheduleFrames() {
 
 void App::Render() {
   if (!hwnd_) return;
+  music_.Hold(realVoice_ && ui_.voice == Voice::Listening);
   UINT dpi = 96;
   const RectI work = WorkArea(&dpi);
   scale_ = dpi / 96.f * theme::UiScale;
@@ -556,6 +559,7 @@ void App::Collapse(bool restoreFocus) {
   ui_.drag = {};
   StopVoice();
   editor_.Close();  // details belong to the open list
+  music_.Hide();    // so does the music popover; the music carries on
   ui_.mode = Mode::Capsule;
   ui_.glideId = -1;  // a title gliding in the list starts afresh next time
   ui_.menuOpen = false;
@@ -1135,7 +1139,9 @@ void App::StartVoice() {
       VoiceFail(L"Add a Deepgram key", false, true);
       return;
     }
+    music_.Hold(true);  // your voice, not the song
     if (!recorder_.Start(hwnd_, WM_APP_VOICE)) {
+      music_.Hold(false);
       RecordError e = RecordError::Failed;
       recorder_.Stop(&e);
       switch (e) {
@@ -1215,8 +1221,15 @@ void App::CheckEngineSoon() {
   }).detach();
 }
 
-void App::CheckForUpdate() {
-  if (!autoUpdate_ || updateChecking_ || !updateReady_.empty() || !persistent_ || opt_.selfTest) return;
+void App::CheckForUpdate(bool asked) {
+  using U = SettingsWindow::Update;
+  if (asked) {
+    if (!persistent_ || opt_.selfTest) return settings_.SetUpdate(U::Preview);
+    if (!updateReady_.empty()) return settings_.SetUpdate(U::Ready, updateReady_);
+    updateAsked_ = true;  // a check already under way answers this too
+    settings_.SetUpdate(U::Checking);
+  }
+  if ((!autoUpdate_ && !asked) || updateChecking_ || !updateReady_.empty() || !persistent_ || opt_.selfTest) return;
   updateChecking_ = true;
   HWND target = hwnd_;
   std::thread([target] {
@@ -1226,22 +1239,40 @@ void App::CheckForUpdate() {
 }
 
 void App::OnUpdateOutcome(const UpdateOutcome& o) {
+  using U = SettingsWindow::Update;
   updateChecking_ = false;
-  if (o.result != UpdateResult::Staged || !autoUpdate_) return;  // offline or nothing new: try again later
+  const bool asked = std::exchange(updateAsked_, false);
+  if (o.result != UpdateResult::Staged) {  // offline or nothing new: the next check tries again
+    if (asked)
+      settings_.SetUpdate(o.result == UpdateResult::UpToDate ? U::Latest
+                          : o.result == UpdateResult::Offline ? U::Offline : U::Failed);
+    return;
+  }
+  if (!autoUpdate_ && !asked) return;
   std::wstring error;
   if (!InstallStaged(o.staged, ThisExe(), &error)) {
     OutputDebugStringW((L"Pebble: update " + o.version + L" not installed: " + error + L"\n").c_str());
+    if (asked) settings_.SetUpdate(U::Failed);
     return;
   }
   updateReady_ = o.version;
-  SetTimer(hwnd_, kTimerUpdateIdle, 30 * 1000, nullptr);
+  settings_.SetUpdate(U::Ready, updateReady_);
+  if (autoUpdate_) SetTimer(hwnd_, kTimerUpdateIdle, 30 * 1000, nullptr);
+}
+
+void App::RestartNow() {
+  if (updateReady_.empty()) return;
+  if (!ui_.edit.text.empty() || ui_.voice != Voice::Off)  // a draft lives only in memory
+    return settings_.SetUpdate(SettingsWindow::Update::Busy, updateReady_);
+  if (editor_.hwnd()) editor_.Close();  // saves what was typed there
+  RestartIntoUpdate();
 }
 
 // Only when nothing would be lost or interrupted: resting as the capsule or orb, no capture, voice,
 // sorting, menu or Settings in progress, and not touched for a couple of minutes.
 bool App::IdleForRestart() const {
   return ui_.mode == Mode::Capsule && ui_.voice == Voice::Off && !aiJob_ && aiQueue_.empty() && !mouseDown_ &&
-         !menuOpen_ && !settings_.hwnd() && ui_.edit.text.empty() && ui_.hoverAct == Act::None &&
+         !menuOpen_ && !settings_.hwnd() && !music_.Playing() && !music_.Visible() && ui_.edit.text.empty() && ui_.hoverAct == Act::None &&
          motion_.Now() - engagedAt_ > kRestartAfterIdleMs;
 }
 
@@ -1266,8 +1297,13 @@ void App::SetAutoUpdate(bool on) {
   autoUpdate_ = on;
   SavePrefs();
   if (!hwnd_ || opt_.selfTest) return;
-  if (on) SetTimer(hwnd_, kTimerUpdate, kFirstUpdateCheckMs, nullptr);
-  else KillTimer(hwnd_, kTimerUpdate);
+  if (on) {
+    SetTimer(hwnd_, kTimerUpdate, kFirstUpdateCheckMs, nullptr);
+    if (!updateReady_.empty()) SetTimer(hwnd_, kTimerUpdateIdle, 30 * 1000, nullptr);
+  } else {
+    KillTimer(hwnd_, kTimerUpdate);
+    KillTimer(hwnd_, kTimerUpdateIdle);  // one already in place starts when you restart Pebble
+  }
 }
 
 void App::LoadPrefs() {
@@ -1275,6 +1311,7 @@ void App::LoadPrefs() {
   idleOpacity_ = std::clamp(db_.GetPrefInt("idle_opacity", 85), 40, 100) / 100.f;
   ambientOn_ = db_.GetPrefInt("ambient", 1) != 0;
   autoUpdate_ = db_.GetPrefInt("auto_update", 1) != 0;
+  music_.volume = std::clamp(db_.GetPrefInt("music_volume", 35), 0, 100);
   ui_.tucked = db_.GetPrefInt("tucked", 0) != 0;
   ui_.pinned = db_.GetPrefInt("pinned", 0) != 0;
   ui_.tab = static_cast<Tab>(std::clamp(db_.GetPrefInt("view", 0), 0, 2));
@@ -1297,6 +1334,7 @@ void App::SavePrefs() {
   db_.SetPrefInt("idle_opacity", static_cast<int>(std::lround(idleOpacity_ * 100)));
   db_.SetPrefInt("ambient", ambientOn_);
   db_.SetPrefInt("auto_update", autoUpdate_);
+  db_.SetPrefInt("music_volume", music_.volume);
   db_.SetPrefInt("tucked", ui_.tucked);
   db_.SetPrefInt("pinned", ui_.pinned);
   db_.SetPrefInt("view", static_cast<int>(ui_.tab));
@@ -1422,6 +1460,21 @@ bool App::SetStartWithWindows(bool on) {
   return StartupEnabled(exe);
 }
 
+void App::ToggleMusic() {
+  if (music_.Visible()) return music_.Hide(true);
+  music_.offline = opt_.selfTest;
+  music_.useAi = realAi_;
+  music_.claudeExe = opt_.claudeExe;
+  music_.onVolume = [this](int) { SavePrefs(); };
+  music_.reducedMotion = ui_.reducedMotion;
+  // Tucked in beside the list card, below the ring when the list opens downwards.
+  const bool right = anchor_.h == HAlign::Right, panel = ui_.mode == Mode::Panel;
+  const int gap = static_cast<int>(std::lround(8 * scale_));
+  const int in = panel ? static_cast<int>(std::lround(theme::PanelInset * scale_)) : 0;
+  const int down = panel && anchor_.v == VAlign::Top ? static_cast<int>(std::lround(theme::StripH * scale_)) + gap : 0;
+  music_.Show(hwnd_, POINT{right ? visual_.l + in - gap : visual_.r - in + gap, visual_.t + down}, right);
+}
+
 // Settings is a normal window: it takes focus because you asked for it.
 void App::OpenSettings(int page) {
   settings_.opacity = static_cast<int>(std::lround(idleOpacity_ * 100));
@@ -1432,6 +1485,11 @@ void App::OpenSettings(int page) {
   settings_.ambient = ambientOn_;
   settings_.autoUpdate = autoUpdate_;
   settings_.onAutoUpdate = [this](bool on) { SetAutoUpdate(on); };
+  settings_.onUpdateCheck = [this] { CheckForUpdate(true); };
+  settings_.onUpdateRestart = [this] { RestartNow(); };
+  if (!settings_.hwnd())  // an old answer isn't news
+    settings_.SetUpdate(!updateReady_.empty() ? SettingsWindow::Update::Ready
+                        : updateAsked_ ? SettingsWindow::Update::Checking : SettingsWindow::Update::Idle, updateReady_);
   settings_.onAmbient = [this](bool on) { SetAmbientOn(on); };
   settings_.onAiStatus = [this](const EngineStatus& claude) { OnEngineStatus(claude); };
   if (ui_.mode != Mode::Capsule) Collapse(false);  // a draft in the field is kept
@@ -1585,6 +1643,9 @@ void App::Activate(Act act, int arg, bool fromKeyboard) {
         break;
       }
       return OpenCapture();
+    case Act::Music:
+      ToggleMusic();
+      break;
     case Act::ViewMenu:
       ui_.menuOpen = !ui_.menuOpen;
       break;
@@ -1992,6 +2053,7 @@ void App::ShowMenu(POINT pt) {
     AppendMenuW(m, MF_STRING | (voice_.failNext ? MF_CHECKED : 0), IDM_VOICEFAIL, L"Voice fixture: fail next");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   if (undoCapture_) AppendMenuW(m, MF_STRING, IDM_UNDO, L"Undo last capture");
+  AppendMenuW(m, MF_STRING, IDM_MUSIC, L"Music\u2026");
   AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"Settings\u2026");
   AppendMenuW(m, MF_STRING, IDM_QUIT, L"Quit Pebble");
 
@@ -2022,6 +2084,10 @@ void App::ShowMenu(POINT pt) {
     case IDM_VOICEFAIL: voice_.failNext = !voice_.failNext; break;
     case IDM_QUIT: DestroyWindow(hwnd_); break;
     case IDM_SETTINGS: OpenSettings(); break;
+    case IDM_MUSIC:
+      if (hidden_) SetHidden(false);
+      if (!music_.Visible()) ToggleMusic();
+      break;
     case IDM_UNDO: UndoLast(); break;
     default: break;
   }
@@ -2061,7 +2127,9 @@ LRESULT CALLBACK App::MouseHook(int code, WPARAM wp, LPARAM lp) {
     const auto* m = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
     RECT er{};
     const bool inEditor = g_app->editor_.hwnd() && GetWindowRect(g_app->editor_.hwnd(), &er) && PtInRect(&er, m->pt);
-    if (!g_app->menuOpen_ && !inEditor && !g_app->visual_.Contains(m->pt.x, m->pt.y))
+    RECT mr{};
+    const bool inMusic = g_app->music_.Visible() && GetWindowRect(g_app->music_.hwnd(), &mr) && PtInRect(&mr, m->pt);
+    if (!g_app->menuOpen_ && !inEditor && !inMusic && !g_app->visual_.Contains(m->pt.x, m->pt.y))
       PostMessageW(g_app->hwnd_, WM_APP_OUTSIDE, 0, 0);
   }
   return CallNextHookEx(nullptr, code, wp, lp);

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cwctype>
 
+#include "../net/Https.h"
 #include "../voice/Json.h"
 #include "Version.h"
 
@@ -37,73 +38,6 @@ std::vector<int> Parts(std::wstring v) {
   }
   if (any) out.push_back(cur);
   return out;
-}
-
-// GET over https, following GitHub's redirect to its download host. Body capped at maxBytes.
-bool HttpsGet(const std::wstring& url, std::vector<uint8_t>& body, size_t maxBytes, int* status) {
-  body.clear();
-  if (status) *status = 0;
-  URL_COMPONENTS u{sizeof(u)};
-  wchar_t host[256] = {}, path[2048] = {};
-  u.lpszHostName = host;
-  u.dwHostNameLength = 256;
-  u.lpszUrlPath = path;
-  u.dwUrlPathLength = 2048;
-  wchar_t extra[2048] = {};
-  u.lpszExtraInfo = extra;
-  u.dwExtraInfoLength = 2048;
-  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &u) || u.nScheme != INTERNET_SCHEME_HTTPS) return false;
-  HINTERNET session = WinHttpOpen(L"Pebble-Updater/" PEBBLE_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                  WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!session)
-    session = WinHttpOpen(L"Pebble-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                          WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!session) return false;
-  WinHttpSetTimeouts(session, 10000, 10000, 30000, 60000);
-  // Redirects may only stay on https.
-  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-  WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
-  HINTERNET connect = WinHttpConnect(session, host, u.nPort, 0);
-  const std::wstring target = std::wstring(path) + extra;
-  HINTERNET req = connect ? WinHttpOpenRequest(connect, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                               WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                          : nullptr;
-  bool ok = false;
-  if (req) {
-    const wchar_t* headers = L"Accept: application/vnd.github+json, application/octet-stream\r\n";
-    if (WinHttpSendRequest(req, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(req, nullptr)) {
-      DWORD code = 0, len = sizeof(code);
-      WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                          &code, &len, WINHTTP_NO_HEADER_INDEX);
-      if (status) *status = static_cast<int>(code);
-      ok = code == 200;
-      while (ok) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(req, &avail)) {
-          ok = false;
-          break;
-        }
-        if (!avail) break;
-        if (body.size() + avail > maxBytes) {
-          ok = false;
-          break;
-        }
-        const size_t at = body.size();
-        body.resize(at + avail);
-        DWORD read = 0;
-        if (!WinHttpReadData(req, body.data() + at, avail, &read)) {
-          ok = false;
-          break;
-        }
-        body.resize(at + read);
-      }
-    }
-    WinHttpCloseHandle(req);
-  }
-  if (connect) WinHttpCloseHandle(connect);
-  WinHttpCloseHandle(session);
-  return ok;
 }
 
 std::wstring UpdateDir() {
@@ -154,8 +88,15 @@ bool ParseRelease(const std::wstring& json, ReleaseInfo& out) {
     const Json* url = a.Get(L"browser_download_url");
     const Json* size = a.Get(L"size");
     const Json* digest = a.Get(L"digest");
-    const std::wstring prefix = std::wstring(L"https://github.com/") + kUpdateRepo + L"/releases/download/";
-    if (!url || !url->IsString() || url->s.rfind(prefix, 0) != 0) return false;
+    // https://github.com/<owner>/<repository>/releases/download/...: the names may change, the shape doesn't.
+    if (!url || !url->IsString()) return false;
+    const std::wstring host = L"https://github.com/";
+    if (url->s.rfind(host, 0) != 0) return false;
+    const size_t owner = url->s.find(L'/', host.size());
+    const size_t repo = owner == std::wstring::npos ? owner : url->s.find(L'/', owner + 1);
+    if (repo == std::wstring::npos || owner == host.size() || repo == owner + 1 ||
+        url->s.compare(repo, 19, L"/releases/download/") != 0)
+      return false;
     if (!size || size->type != Json::Type::Number || size->n < 1024 || size->n > 64.0 * 1024 * 1024) return false;
     if (!digest || !digest->IsString() || digest->s.rfind(L"sha256:", 0) != 0) return false;
     const std::wstring hex = digest->s.substr(7);
@@ -201,7 +142,7 @@ UpdateOutcome CheckAndStage(const std::wstring& currentVersion) {
   UpdateOutcome o;
   std::vector<uint8_t> body;
   int status = 0;
-  const std::wstring api = std::wstring(L"https://api.github.com/repos/") + kUpdateRepo + L"/releases/latest";
+  const std::wstring api = std::wstring(L"https://api.github.com/repositories/") + kUpdateRepoId + L"/releases/latest";
   if (!HttpsGet(api, body, 2 * 1024 * 1024, &status)) {
     o.result = status == 404 ? UpdateResult::UpToDate : UpdateResult::Offline;  // 404: no releases yet
     return o;

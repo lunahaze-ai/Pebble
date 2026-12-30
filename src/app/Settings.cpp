@@ -30,9 +30,9 @@ constexpr UINT WM_APP_CHECKED = WM_APP + 1;
 constexpr UINT WM_APP_AI = WM_APP + 2;        // wp: generation, lp: EngineStatus[2] (receiver deletes)
 constexpr UINT WM_APP_SIGNED_IN = WM_APP + 3; // the sign-in window closed
 constexpr int kIdRemove = 101, kIdLink = 102, kIdSlider = 103, kIdSwitch = 104, kIdStartupLabel = 105, kIdAmbSwitch = 106,
-              kIdAmbLabel = 107, kIdUpdSwitch = 108, kIdUpdLabel = 109, kIdTab = 110 /*110..112*/, kIdAiCheck = 120, kIdAiSignIn = 121, kIdAiLink = 122;
+              kIdAmbLabel = 107, kIdUpdSwitch = 108, kIdUpdLabel = 109, kIdTab = 110 /*110..112*/, kIdAiCheck = 120, kIdAiSignIn = 121, kIdAiLink = 122, kIdUpdButton = 123;
 constexpr int kNotChecked = 99;
-constexpr float kW = 460, kH = 480, kPad = 24;
+constexpr float kW = 460, kH = 572, kPad = 24;
 constexpr float kTop = 66;  // pages start below the tabs
 constexpr wchar_t kClass[] = L"PebbleSettings";
 constexpr wchar_t kConsoleUrl[] = L"https://console.deepgram.com/";
@@ -257,10 +257,13 @@ void SettingsWindow::Create(HWND owner) {
   ambLabel_ = make(L"STATIC", L"Match my background", SS_LEFT | SS_NOTIFY, kIdAmbLabel);
   ambNote_ = make(L"STATIC", L"Pebble takes on the colours around it. Text stays readable.", SS_LEFT, 0);
   ambSwitch_ = make(L"BUTTON", L"Match my background", WS_TABSTOP | BS_OWNERDRAW, kIdAmbSwitch);
-  updLabel_ = make(L"STATIC", L"Keep Pebble up to date", SS_LEFT | SS_NOTIFY, kIdUpdLabel);
-  updNote_ = make(L"STATIC", L"Version " PEBBLE_VERSION L" \u00b7 updates install while you\u2019re away", SS_LEFT, 0);
-  updSwitch_ = make(L"BUTTON", L"Keep Pebble up to date", WS_TABSTOP | BS_OWNERDRAW, kIdUpdSwitch);
   switch_ = make(L"BUTTON", L"Start with Windows", WS_TABSTOP | BS_OWNERDRAW, kIdSwitch);
+  updTitle_ = make(L"STATIC", L"Updates", SS_LEFT, 0);
+  updLabel_ = make(L"STATIC", L"Update automatically", SS_LEFT | SS_NOTIFY, kIdUpdLabel);
+  updNote_ = make(L"STATIC", L"New versions install while you\u2019re away from Pebble.", SS_LEFT, 0);
+  updSwitch_ = make(L"BUTTON", L"Update automatically", WS_TABSTOP | BS_OWNERDRAW, kIdUpdSwitch);
+  updStatus_ = make(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 0);
+  updButton_ = make(L"BUTTON", L"Check for updates", WS_TABSTOP | BS_OWNERDRAW, kIdUpdButton);
   for (int i = 0; i < 3; ++i) tabs_[i] = make(L"BUTTON", kTabNames[i], WS_TABSTOP | BS_OWNERDRAW, kIdTab + i);
   aiTitle_ = make(L"STATIC", L"Task sorting", SS_LEFT, 0);
   aiDesc_ = make(L"STATIC",
@@ -290,7 +293,7 @@ void SettingsWindow::Create(HWND owner) {
   SendMessageW(edit_, EM_LIMITTEXT, 200, 0);
   SetWindowTheme(edit_, L"DarkMode_CFD", nullptr);
   pages_[kGeneral] = {appearance_, opacityLabel_, opacityValue_, slider_, opacityNote_, ambLabel_, ambSwitch_, ambNote_,
-                      startupTitle_, startupLabel_, switch_, updLabel_, updSwitch_, updNote_};
+                      startupTitle_, startupLabel_, switch_, updTitle_, updLabel_, updSwitch_, updNote_, updStatus_, updButton_};
   pages_[kVoice] = {title_, desc_, statusLabel_, link_, edit_, remove_, save_};
   pages_[kAi] = {aiTitle_, aiDesc_, aiStatus_, aiDetail_, aiCheck_, codexTitle_, codexStatus_};
   ShowWindow(aiSignIn_, SW_HIDE);  // shown by ShowAi only when there is something to sign in to
@@ -331,6 +334,9 @@ void SettingsWindow::MakeFonts() {
   set(ambNote_, small_);
   set(updLabel_, body_);
   set(updNote_, small_);
+  set(updTitle_, bold_);
+  set(updStatus_, body_);
+  set(updButton_, body_);
   set(desc_, small_);
   set(statusLabel_, body_);
   set(link_, body_);
@@ -358,9 +364,12 @@ void SettingsWindow::Layout() {
   place(startupTitle_, kPad, g + 204, inner, 28);
   place(startupLabel_, kPad, g + 244, inner - 60, 22);
   place(switch_, kW - kPad - 44, g + 243, 44, 24);
-  place(updLabel_, kPad, g + 282, inner - 60, 22);
-  place(updSwitch_, kW - kPad - 44, g + 281, 44, 24);
-  place(updNote_, kPad, g + 308, inner - 50, 20);
+  place(updTitle_, kPad, g + 298, inner, 28);
+  place(updLabel_, kPad, g + 338, inner - 60, 22);
+  place(updSwitch_, kW - kPad - 44, g + 337, 44, 24);
+  place(updNote_, kPad, g + 364, inner - 50, 20);
+  place(updStatus_, kPad, g + 402, inner - 166, 22);
+  place(updButton_, kW - kPad - 156, g + 396, 156, 32);
   // Voice
   place(title_, kPad, g, inner, 28);
   place(desc_, kPad, g + 34, inner, 56);
@@ -421,40 +430,6 @@ D2D1_COLOR_F Col(uint32_t c, float a = 1.f) {
 }
 }  // namespace
 
-// The opacity slider in Pebble's colours: a thin track filled in cyan up to a round thumb.
-LRESULT SettingsWindow::DrawSlider(NMCUSTOMDRAW* cd) {
-  if (cd->dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
-  RECT rc;
-  GetClientRect(slider_, &rc);
-  RECT ch{}, th{};
-  SendMessageW(slider_, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&ch));
-  SendMessageW(slider_, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&th));
-  ID2D1DCRenderTarget* rt = BeginD2D(cd->hdc, rc);
-  if (!rt) return CDRF_DODEFAULT;
-  const bool enabled = IsWindowEnabled(slider_);
-  const bool focus = GetFocus() == slider_;
-  ComPtr<ID2D1SolidColorBrush> b;
-  rt->CreateSolidColorBrush(Col(theme::base::Surface), &b);
-  rt->Clear(Col(theme::base::Surface));
-  const float cy = (rc.top + rc.bottom) / 2.f, left = static_cast<float>(ch.left + 2), right = static_cast<float>(ch.right - 2);
-  const float tx = enabled ? (th.left + th.right) / 2.f : right;
-  const float h = static_cast<float>(Px(4)), r = static_cast<float>(Px(9));
-  b->SetColor(Col(theme::base::CardEdge));
-  rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, cy - h / 2, right, cy + h / 2), h / 2, h / 2), b.Get());
-  b->SetColor(Col(enabled ? theme::base::Cyan : theme::TextTertiary));
-  rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, cy - h / 2, tx, cy + h / 2), h / 2, h / 2), b.Get());
-  if (focus) {
-    b->SetColor(Col(theme::Accent, 0.9f));
-    rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(tx, cy), r + Px(3), r + Px(3)), b.Get(), static_cast<float>(Px(1.5f)));
-  }
-  b->SetColor(Col(enabled ? theme::TextPrimary : theme::TextSecondary));
-  rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tx, cy), r, r), b.Get());
-  b->SetColor(Col(enabled ? theme::CyanDeep : theme::base::CardEdge));
-  rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tx, cy), r * 0.38f, r * 0.38f), b.Get());
-  rt->EndDraw();
-  return CDRF_SKIPDEFAULT;
-}
-
 // The startup switch: a pill that fills cyan with the knob on the right when on.
 void SettingsWindow::DrawSwitch(const DRAWITEMSTRUCT* d, bool on) {
   ID2D1DCRenderTarget* rt = BeginD2D(d->hDC, d->rcItem);
@@ -484,7 +459,35 @@ void SettingsWindow::DrawSwitch(const DRAWITEMSTRUCT* d, bool on) {
   rt->EndDraw();
 }
 
+void SettingsWindow::SetUpdate(Update state, const std::wstring& version) {
+  update_ = state;
+  updateVersion_ = version;
+  if (!hwnd_) return;
+  const wchar_t* text = L"Version " PEBBLE_VERSION;
+  std::wstring ready;
+  switch (state) {
+    case Update::Idle: break;
+    case Update::Checking: text = L"Looking for a new version\u2026"; break;
+    case Update::Latest: text = L"\u2713  " PEBBLE_VERSION L" is the newest version"; break;
+    case Update::Ready:
+      ready = L"Pebble " + version + L" is ready";
+      text = ready.c_str();
+      break;
+    case Update::Offline: text = L"Couldn\u2019t reach GitHub. Try again."; break;
+    case Update::Failed: text = L"Couldn\u2019t get the update. Try later."; break;
+    case Update::Busy: text = L"Finish the task you\u2019re adding first"; break;
+    case Update::Preview: text = L"The preview doesn\u2019t update"; break;
+  }
+  SetWindowTextW(updStatus_, text);
+  const bool restart = state == Update::Ready || state == Update::Busy;
+  SetWindowTextW(updButton_, restart ? L"Restart to update" : L"Check for updates");
+  EnableWindow(updButton_, state != Update::Checking);
+  InvalidateRect(updStatus_, nullptr, TRUE);
+  InvalidateRect(updButton_, nullptr, TRUE);
+}
+
 void SettingsWindow::Refresh() {
+  SetUpdate(update_, updateVersion_);
   SendMessageW(slider_, TBM_SETPOS, TRUE, opacityLocked ? 100 : opacity);
   EnableWindow(slider_, !opacityLocked);
   SetOpacityText();
@@ -602,7 +605,7 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       HBRUSH line = CreateSolidBrush(Rgb(theme::base::CardEdge));
       if (page_ == kVoice) darkui::PaintFields(hwnd_, dc, {edit_}, dpi_);
       std::vector<float> lines = {kTop - 8};
-      if (page_ == kGeneral) lines.push_back(kTop + 190);
+      if (page_ == kGeneral) lines.push_back(kTop + 190), lines.push_back(kTop + 284);
       if (page_ == kAi) lines.push_back(kTop + 208);
       lines.push_back(kH - 64);
       for (float y : lines) {
@@ -629,9 +632,12 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       const HWND c = reinterpret_cast<HWND>(lp);
       COLORREF text = Rgb(theme::TextSecondary);
       if (c == title_ || c == appearance_ || c == startupTitle_ || c == opacityValue_ || c == opacityLabel_ ||
-          c == startupLabel_ || c == ambLabel_ || c == updLabel_ || c == aiTitle_ || c == aiStatus_ || c == codexTitle_)
+          c == startupLabel_ || c == ambLabel_ || c == updLabel_ || c == updTitle_ || c == aiTitle_ || c == aiStatus_ || c == codexTitle_)
         text = Rgb(theme::TextPrimary);
       else if (c == statusLabel_) text = statusColor_;
+      else if (c == updStatus_)
+        text = Rgb(update_ == Update::Latest ? theme::Success : update_ == Update::Ready ? theme::TextPrimary
+                   : update_ == Update::Offline || update_ == Update::Failed ? theme::Overdue : theme::TextSecondary);
       else if (c == link_ || c == aiLink_) text = Rgb(theme::Accent);
       else if (c == resultLabel_) text = resultColor_;
       SetTextColor(dc, text);
@@ -667,13 +673,18 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (d->hwndItem == save_) return darkui::DrawButton(d, Button::Primary, strong_, theme::base::Surface, dpi_), TRUE;
       if (d->hwndItem == aiSignIn_) return darkui::DrawButton(d, Button::Primary, strong_, theme::base::Surface, dpi_), TRUE;
       if (d->hwndItem == remove_) return darkui::DrawButton(d, Button::Danger, body_, theme::base::Surface, dpi_), TRUE;
+      if (d->hwndItem == updButton_) {
+        const bool restart = update_ == Update::Ready || update_ == Update::Busy;  // now it's the thing to do
+        return darkui::DrawButton(d, restart ? Button::Primary : Button::Secondary, restart ? strong_ : body_,
+                                  theme::base::Surface, dpi_), TRUE;
+      }
       if (d->hwndItem == close_ || d->hwndItem == aiCheck_)
         return darkui::DrawButton(d, Button::Secondary, body_, theme::base::Surface, dpi_), TRUE;
       break;
     }
     case WM_NOTIFY: {
       auto* nm = reinterpret_cast<NMHDR*>(lp);
-      if (nm->hwndFrom == slider_ && nm->code == NM_CUSTOMDRAW) return DrawSlider(reinterpret_cast<NMCUSTOMDRAW*>(lp));
+      if (nm->hwndFrom == slider_ && nm->code == NM_CUSTOMDRAW) return darkui::DrawSlider(reinterpret_cast<NMCUSTOMDRAW*>(lp), theme::base::Surface, dpi_);
       break;
     }
     case WM_HSCROLL:
@@ -718,6 +729,13 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         case kIdAiSignIn: SignIn(); return 0;
         case kIdAiLink:
           if (HIWORD(wp) == STN_CLICKED) ShellExecuteW(hwnd_, L"open", kClaudeSetupUrl, nullptr, nullptr, SW_SHOWNORMAL);
+          return 0;
+        case kIdUpdButton:
+          if (update_ == Update::Ready || update_ == Update::Busy) {
+            if (onUpdateRestart) onUpdateRestart();
+          } else if (update_ != Update::Checking && onUpdateCheck) {
+            onUpdateCheck();
+          }
           return 0;
         case kIdUpdSwitch:
         case kIdUpdLabel:
