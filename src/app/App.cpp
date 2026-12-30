@@ -2003,7 +2003,7 @@ HICON App::MakeIcon(int size) {
   rt->BeginDraw();
   rt->Clear(D2D1::ColorF(0, 0, 0, 0));
   gfx_.Begin(rt.Get());
-  DrawMark(gfx_, size / 2.f, size / 2.f, size / 1.34f);
+  DrawMark(gfx_, size / 2.f, size / 2.f, size * 0.88f);
   rt->EndDraw();
   GdiFlush();
   // Icons expect straight alpha.

@@ -1,5 +1,5 @@
 // Pebble.exe's resources: its icon, version details, and the engine logos for the edge orb
-// (cut out of the design reference by tools\make-assets.ps1; the icon by tools\make-icon.ps1).
+// (cut out of the design reference by tools\make-assets.ps1; the icon by tools\make-icon.py).
 #include <winver.h>
 #include "../src/ui/Assets.h"
 #include "../src/app/Version.h"
@@ -8,7 +8,6 @@
 
 IDR_ENGINE_CLAUDE RCDATA "engine-claude.png"
 IDR_ENGINE_CODEX RCDATA "engine-codex.png"
-IDR_ENGINE_PEBBLE RCDATA "engine-pebble.png"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION PEBBLE_VERSION_NUMBERS
@@ -30,7 +29,7 @@ BEGIN
       VALUE "OriginalFilename", "Pebble.exe"
       VALUE "ProductName", "Pebble"
       VALUE "ProductVersion", PEBBLE_VERSION_TEXT
-      VALUE "Comments", "Source: https://github.com/ericwangAISavy/Pebble"
+      VALUE "Comments", "Source: https://github.com/lunahaze-ai/Pebble"
     END
   END
   BLOCK "VarFileInfo"

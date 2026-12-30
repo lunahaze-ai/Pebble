@@ -928,9 +928,8 @@ int SelfTest::Run() {
   // The orb shows the engine Pebble will use next. Each logo is bundled, loads, and crossfades in
   // about 180 ms while the orb stays put; status answers move it, and an unclear answer doesn't.
   {
-    Check(a_.gfx_.ImageAspect(IDR_ENGINE_CLAUDE) > 0 && a_.gfx_.ImageAspect(IDR_ENGINE_CODEX) > 0 &&
-              a_.gfx_.ImageAspect(IDR_ENGINE_PEBBLE) > 0,
-          "identity: all three logos load from the exe");
+    Check(a_.gfx_.ImageAspect(IDR_ENGINE_CLAUDE) > 0 && a_.gfx_.ImageAspect(IDR_ENGINE_CODEX) > 0,
+          "identity: both engine logos load from the exe");
     const RectI orbAt = a_.visual_;
     RECT wr{};
     GetWindowRect(a_.hwnd_, &wr);

@@ -5,8 +5,8 @@
 
 namespace pebble {
 
-// Pebble's orbital mark: a periwinkle pebble with a check, circled by a thin orbit.
-void DrawMark(Gfx& g, float cx, float cy, float size);
+// Pebble's own mark: a folded ribbon P with one dot, the same drawing as its icon.
+void DrawMark(Gfx& g, float cx, float cy, float size);  // size is its height
 
 // What the edge orb shows: the engine Pebble will use for its next sort, or Pebble itself when none
 // is set up. The one place that maps an engine to its artwork and optical size.

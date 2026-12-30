@@ -12,5 +12,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'cutout build failed' }
   & $exe $Source assets\engine-claude.png 830 110 1090 350 60 170
   & $exe $Source assets\engine-codex.png 830 390 1080 630
-  & $exe $Source assets\engine-pebble.png 830 680 1080 880
 } finally { Pop-Location }

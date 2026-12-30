@@ -43,6 +43,10 @@ class Path {
     Finish();
     g_.Rt()->DrawGeometry(geo_.Get(), g_.Brush(rgb, a), w, g_.Round());
   }
+  ID2D1Geometry* Geometry() {
+    Finish();
+    return geo_.Get();
+  }
   void Fill(uint32_t rgb, float a) {
     Finish();
     g_.Rt()->FillGeometry(geo_.Get(), g_.Brush(rgb, a));
@@ -61,48 +65,28 @@ class Path {
 };
 }  // namespace
 
+// Pebble's own mark, the same drawing as its icon (tools/make-icon.py): one folded ribbon makes a P,
+// and the dot in its bowl is the one thing to do now. s is its height.
 void DrawMark(Gfx& g, float cx, float cy, float s) {
   ID2D1RenderTarget* rt = g.Rt();
-  D2D1_MATRIX_3X2_F old;
-  rt->GetTransform(&old);
-  rt->SetTransform(D2D1::Matrix3x2F::Rotation(-18.f, D2D1::Point2F(cx, cy)) * old);
-
-  // Orbit behind the pebble.
-  rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.64f, s * 0.19f), g.Brush(theme::Accent, 0.75f),
-                  std::max(1.f, s * 0.05f));
-
-  // Pebble body with a soft top-left to bottom-right gradient.
-  D2D1_GRADIENT_STOP stops[] = {{0.f, Rgb(0xD9CFFF)}, {1.f, Rgb(0x917DF0)}};
-  ComPtr<ID2D1GradientStopCollection> coll;
-  rt->CreateGradientStopCollection(stops, 2, &coll);
-  ComPtr<ID2D1LinearGradientBrush> grad;
-  rt->CreateLinearGradientBrush(
-      D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx - s * 0.4f, cy - s * 0.4f),
-                                          D2D1::Point2F(cx + s * 0.4f, cy + s * 0.4f)),
-      coll.Get(), &grad);
-  rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.47f, s * 0.39f), grad.Get());
-
-  // Front arc of the orbit (lower half) passes in front of the pebble.
-  D2D1_ELLIPSE front = D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.64f, s * 0.19f);
-  ComPtr<ID2D1EllipseGeometry> orbit;
-  g.Factory()->CreateEllipseGeometry(front, &orbit);
-  ComPtr<ID2D1RectangleGeometry> lower;
-  g.Factory()->CreateRectangleGeometry(D2D1::RectF(cx - s, cy + s * 0.02f, cx + s, cy + s), &lower);
-  rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), lower.Get()), nullptr);
-  rt->DrawGeometry(orbit.Get(), g.Brush(theme::Accent, 0.9f), std::max(1.f, s * 0.05f));
-  rt->PopLayer();
-
-  // Satellite.
-  const float ang = -0.55f;
-  rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + std::cos(ang) * s * 0.64f, cy + std::sin(ang) * s * 0.19f),
-                                s * 0.075f, s * 0.075f),
-                  g.Brush(0xE6E0FF));
-  rt->SetTransform(old);
-
-  // Check, upright.
-  Path c(g);
-  c.Begin(cx - s * 0.17f, cy - s * 0.01f).To(cx - s * 0.05f, cy + s * 0.11f).To(cx + s * 0.18f, cy - s * 0.13f).End();
-  c.Stroke(theme::OnAccent, 1.f, std::max(1.4f, s * 0.085f));
+  const float u = s / 228.f;  // the icon's units
+  const float l = cx - 98 * u, t = cy - 114 * u, r = cx + 98 * u, b = cy + 114 * u;
+  const float R0 = 84 * u, fold = t + 168 * u, tail = 86 * u, foot = tail / 2, rad = 44 * u, bx = r - R0, by = t + R0;
+  auto fill = [&](ID2D1Geometry* geo, uint32_t c0, uint32_t c1, uint32_t c2, D2D1_POINT_2F from, D2D1_POINT_2F to) {
+    const D2D1_GRADIENT_STOP stops[] = {{0.f, Rgb(c0)}, {0.45f, Rgb(c1)}, {1.f, Rgb(c2)}};
+    ComPtr<ID2D1GradientStopCollection> coll;
+    ComPtr<ID2D1LinearGradientBrush> grad;
+    if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 3, &coll)) &&
+        SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(from, to), coll.Get(), &grad)))
+      rt->FillGeometry(geo, grad.Get());
+  };
+  Path under(g);
+  under.Begin(l, fold - u, true).To(l + tail, fold - u).To(l + tail, b - foot).Arc(l, b - foot, foot, true, false).End(true);
+  fill(under.Geometry(), 0xA01C49, 0xC92C54, 0xDC3A5B, {l, fold}, {l, b});
+  Path bowl(g);
+  bowl.Begin(l + rad, t, true).To(bx, t).Arc(bx, fold, R0, true, false).To(l, fold).To(l, t + rad).Arc(l + rad, t, rad, true, false).End(true);
+  fill(bowl.Geometry(), 0xFFC48A, 0xFF8258, 0xF9423F, {l + 8 * u, t}, {r - 8 * u, fold});
+  g.FillCircle(bx, by, 33 * u, 0xFFFAF6, 1.f);
 }
 
 void IconMic(Gfx& g, float cx, float cy, float s, uint32_t rgb, float a, float w) {
@@ -337,28 +321,16 @@ void Spinner(Gfx& g, float cx, float cy, float r, float phase, uint32_t rgb, flo
 
 // Optical sizes, as fractions of the shared box (tuned by eye at real size, side by side): the
 // starburst's thin rays carry little weight, so it is the largest; the cloud is dense and bright, so
-// it sits smaller; the pebble is wide and low, so it gets the widest box but a shorter one, and
-// rises a touch because its shading weighs on its lower edge; its thin right tip pulls the eye, so
-// it also sits a little left.
-struct IdentityArt {
-  int resource;
-  float w, h, dx, dy;
-};
-static IdentityArt ArtFor(Identity id) {
-  switch (id) {
-    case Identity::Claude: return {IDR_ENGINE_CLAUDE, 0.92f, 0.92f, 0.f, 0.f};
-    case Identity::Codex: return {IDR_ENGINE_CODEX, 0.83f, 0.83f, 0.f, 0.f};
-    default: return {IDR_ENGINE_PEBBLE, 0.98f, 0.76f, -0.035f, -0.02f};
-  }
-}
-
+// it sits smaller; so does Pebble's own solid mark, which is drawn rather than loaded.
 void DrawIdentity(Gfx& g, Identity id, float cx, float cy, float box, float a) {
   if (a <= 0.005f) return;
-  const IdentityArt art = ArtFor(id);
-  const float w = box * art.w, h = box * art.h, x = cx + box * art.dx, y = cy + box * art.dy;
-  if (g.Image(art.resource, R(x - w / 2, y - h / 2, x + w / 2, y + h / 2), a)) return;
+  if (id != Identity::Pebble) {
+    const bool claude = id == Identity::Claude;
+    const float h = box * (claude ? 0.46f : 0.415f);
+    if (g.Image(claude ? IDR_ENGINE_CLAUDE : IDR_ENGINE_CODEX, R(cx - h, cy - h, cx + h, cy + h), a)) return;
+  }
   if (a < 0.999f) g.PushLayer(R(cx - box, cy - box, cx + box, cy + box), a);
-  DrawMark(g, cx, cy, box * 0.9f);
+  DrawMark(g, cx, cy, box * 0.84f);
   if (a < 0.999f) g.PopLayer();
 }
 
